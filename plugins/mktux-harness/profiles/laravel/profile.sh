@@ -94,3 +94,8 @@ profile_hook() {
     codex-stop)       echo "hooks/codex/pint-and-test.sh" ;;
   esac
 }
+
+# Wrapper do ambiente de dev. O sandbox da auditoria de seguranca nunca o chama:
+# ele aponta para os containers do dev, nao para o projeto Compose isolado. O
+# check-sandbox.sh reprova o sandbox.sh que o cita.
+profile_dev_wrappers() { echo sail; }

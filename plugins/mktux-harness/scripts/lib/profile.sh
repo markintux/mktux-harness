@@ -15,6 +15,10 @@
 #   profile_hook <evento>    caminho, relativo ao perfil, do script de um evento
 #                            de hook (pre-bash | claude-post-edit | codex-stop);
 #                            vazio = o perfil nao age nesse evento
+#   profile_dev_wrappers     (opcional) nomes, um por linha ou separados por
+#                            espaco, dos wrappers do ambiente de dev deste stack.
+#                            O check-sandbox.sh reprova o sandbox.sh da auditoria
+#                            que cita qualquer um deles, de qualquer perfil
 #
 # Texto do perfil, fora do profile.sh:
 #   profiles/<nome>/agents/<agent>.md      notas que so um agent le (Claude; o

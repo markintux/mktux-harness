@@ -158,6 +158,16 @@ else
   assert_eq 0 "$(pre_bash "$plain_proj" "php artisan migrate")" "pre-bash: projeto sem perfil -> passa"
   assert_eq 2 "$(pre_bash "$mono/backend/app" "php artisan migrate")" "pre-bash: Laravel em subpasta de monorepo -> bloqueia"
   assert_eq 0 "$(pre_bash "$mono" "php artisan migrate")" "pre-bash: raiz do monorepo, fora do Laravel -> passa"
+  # Corpo de heredoc e dado; o corpo que um shell le roda no host.
+  nl=$'\n'
+  assert_eq 0 "$(pre_bash "$sail_proj" "cat > /tmp/x.sh <<'EOF'${nl}php -r 'echo 1;'${nl}php artisan migrate${nl}EOF")" "pre-bash: heredoc que grava script -> passa"
+  assert_eq 0 "$(pre_bash "$sail_proj" "git commit -m \"\$(cat <<'EOF'${nl}php artisan migrate no texto${nl}EOF${nl})\"")" "pre-bash: heredoc em substituicao de comando -> passa"
+  assert_eq 0 "$(pre_bash "$sail_proj" "cat <<-EOF > x${nl}	php artisan migrate${nl}	EOF")" "pre-bash: heredoc <<- com tab -> passa"
+  assert_eq 2 "$(pre_bash "$sail_proj" "cat > x <<'EOF'${nl}echo oi${nl}EOF${nl}php artisan migrate")" "pre-bash: comando depois do heredoc -> bloqueia"
+  assert_eq 2 "$(pre_bash "$sail_proj" "bash <<'EOF'${nl}php artisan migrate${nl}EOF")" "pre-bash: heredoc lido por shell -> bloqueia"
+  assert_eq 2 "$(pre_bash "$sail_proj" "sudo FOO=1 /bin/sh -s <<EOF${nl}composer install${nl}EOF")" "pre-bash: heredoc lido por shell com prefixos -> bloqueia"
+  assert_eq 2 "$(pre_bash "$sail_proj" "cat <<< \"x\"${nl}php artisan migrate")" "pre-bash: here-string nao abre heredoc -> bloqueia"
+  assert_eq 2 "$(pre_bash "$sail_proj" "echo \"a << b\"${nl}php artisan migrate")" "pre-bash: << dentro de aspas, fora de \$( -> bloqueia"
 
   # claude-post-edit -> pint-and-test (Claude): fora de .php ou sem Sail de pe, nunca bloqueia
   edit_in() { jq -nc --arg f "$1" '{tool_input: {file_path: $f}}'; }
@@ -462,7 +472,7 @@ while IFS= read -r skill; do
   done <<< "$refs"
 done < <(find "$PLUGIN/skills" -name SKILL.md | sort)
 
-for skill in ai-context plan-database-schema plan-project-phases review-phases security-recon; do
+for skill in ai-context plan-database-schema plan-project-phases review-phases security-recon security-sandbox; do
   assert_contains "$PLUGIN/skills/$skill/SKILL.md" \
     '**nao leia nenhum' \
     "$skill: sem marcador nao abre reference de perfil"
@@ -945,6 +955,30 @@ fi
 deps_mark=$(sed -n 's/^  DEPS_MARK = "\(.*\)"$/\1/p' "$PLUGIN/scripts/check-surface.sh")
 assert_eq ".spec/security/audit/deps/" "$deps_mark" "check-surface.sh: marca do item de advisories"
 assert_contains "$PLUGIN/agents/security-surface.md" "em \`$deps_mark\`" "security-surface.md: texto fixo do item de advisories usa a mesma marca"
+
+# Helper dc() do sandbox.sh: o gate exige a linha exata que o agent manda
+# escrever. Um lado so mudado = todo sandbox reprovado no S6.
+gate_helper=$(sed -n 's/^    HELPER = "\(.*\)"$/\1/p' "$PLUGIN/scripts/check-sandbox.sh" | sed 's/\\"/"/g')
+agent_helper=$(grep -m1 -E '^  dc\(\) \{ docker compose' "$PLUGIN/agents/security-sandbox.md" | sed 's/^  //')
+if [ -n "$gate_helper" ] && [ "$gate_helper" = "$agent_helper" ]; then
+  ok "sandbox: helper dc() igual no check-sandbox.sh e no security-sandbox.md"
+else
+  bad "sandbox: helper dc() do gate ($gate_helper) difere do agent ($agent_helper)"
+fi
+
+# Wrappers de dev que um perfil declara: o gate do sandbox so aceita palavra
+# simples e descarta o resto calado — "vendor/bin/x" nunca seria barrado.
+for profile_sh in "$PLUGIN"/profiles/*/profile.sh; do
+  pname=$(basename "$(dirname "$profile_sh")")
+  words=$( . "$profile_sh" > /dev/null 2>&1 && declare -F profile_dev_wrappers > /dev/null && profile_dev_wrappers ) || continue
+  for w in $words; do
+    if [[ "$w" =~ ^[a-z0-9][a-z0-9_-]*$ ]]; then
+      ok "perfil $pname: wrapper de dev \"$w\" e palavra que o gate barra"
+    else
+      bad "perfil $pname: wrapper de dev \"$w\" nao e palavra simples (o check-sandbox.sh descarta)"
+    fi
+  done
+done
 
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 if [ "$FAIL" -eq 0 ]; then

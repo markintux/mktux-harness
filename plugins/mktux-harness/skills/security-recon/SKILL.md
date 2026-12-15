@@ -226,10 +226,11 @@ ele funciona e mostra ao dev quais ferramentas faltam.
    cache dentro do repo, escreva fora de `.spec/security/audit/deps/`, ou use a
    rede para algo alem da base de advisories → nao rode; re-delegue a
    `security-recon` (`only: deps-audit`) com a objecao.
-2. Esvazie a saida, rode, liste:
+2. Esvazie a saida, rode, liste (o `find -delete`, e nao `rm -rf`: o Codex
+   recusa comando `rm -f` por politica propria):
 
 ```bash
-rm -rf .spec/security/audit/deps && mkdir -p .spec/security/audit/deps
+mkdir -p .spec/security/audit/deps && find .spec/security/audit/deps -mindepth 1 -delete
 bash .spec/security/deps-audit.sh < /dev/null; echo "exit=$?"
 ls -l .spec/security/audit/deps/
 grep -H . .spec/security/audit/deps/*.exit .spec/security/audit/deps/*.missing 2>/dev/null || true
@@ -348,8 +349,9 @@ Linhas finais: o veredito do gate com as contagens do `SUMMARY`; entradas fora
 de escopo; celulas `?` ainda abertas; se `.spec/security/` esta excluido do git
 ou rastreado por escolha do dev. Depois, o proximo passo: esta skill nao audita
 nada — o `SURFACE.md` e a entrada do loop de auditoria, uma sessao nova por
-`## Phase`. A etapa seguinte monta o sandbox isolado onde as provas de conceito
-vao rodar; `/mktux:security` mostra o estado da auditoria e o que falta.
+`## Phase`. A etapa seguinte, `/mktux:security-sandbox`, monta o sandbox isolado
+onde as provas de conceito vao rodar; `/mktux:security` mostra o estado da
+auditoria e o que falta.
 
 ## Orcamento de handoff
 
