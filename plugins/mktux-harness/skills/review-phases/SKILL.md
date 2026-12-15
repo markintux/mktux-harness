@@ -99,6 +99,14 @@ de stack lista as pastas tipicas.
   corrigir nada, com a secao "Security audit" do perfil: processo, checklist e
   formato do relatorio.
 
+**Gabarito de autorizacao.** Com `.spec/security/ACCESS.md` no projeto (escrito
+pelo `/mktux:security-recon`), a matriz papel x entrada diz quem **deveria**
+alcancar cada entrada. O `security-auditor` le sozinho; no Codex, leia voce: a
+linha de cada entrada que a fase tocou. Codigo que libera mais do que a celula
+diz e achado, citando `E<nnn>`, papel e celula; celula `?` nao se julga (diga
+"sem gabarito no ACCESS.md"); entrada nova sem linha → "fora do ACCESS.md —
+re-rode /mktux:security-recon".
+
 Se nenhum arquivo alterado for relevante a fluxo web sensivel:
 
 ```text
