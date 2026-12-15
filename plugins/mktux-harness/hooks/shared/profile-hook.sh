@@ -15,10 +15,14 @@ set -u
 
 event="${1:?uso: profile-hook.sh <evento>}"
 # Estes eventos podem formatar arquivos, rodar testes e bloquear a conclusao.
-# Gate 3 e juiz sao sessoes de leitura; os demais hooks seguem ativos.
-if [[ "${RALPH_SESSION_MODE:-}" == "verify" || "${RALPH_SESSION_MODE:-}" == "judge" ]]; then
-  case "$event" in claude-post-edit|codex-stop) exit 0 ;; esac
-fi
+# Gate 3 e juiz sao sessoes de leitura, e a auditoria (--audit) so escreve
+# findings e PoCs: nenhuma tem codigo do projeto a formatar nem suite a rodar.
+# Os demais hooks seguem ativos.
+case "${RALPH_SESSION_MODE:-}" in
+  verify|judge|audit|audit-verify)
+    case "$event" in claude-post-edit|codex-stop) exit 0 ;; esac
+    ;;
+esac
 plugin="$(cd "$(dirname "$0")/../.." && pwd)"
 input="$(cat)"
 

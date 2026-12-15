@@ -15,14 +15,16 @@ edita** os artefatos: quem escreve sao as skills `security-*` que voce invoca.
 |---|---|---|
 | 1 — mapa | `security-recon` | `LIFECYCLE.md`, `enumerate.sh`, `deps-audit.sh`, `SURFACE.md`, `ACCESS.md` |
 | 2 — sandbox | `security-sandbox` | `SANDBOX.md`, `sandbox/` (`sandbox.sh`, `compose.yaml`, `.env.sandbox`, `personas.env`, `selftest-mutate.sh`, `APPROVED`) |
+| 3 — auditoria | `ralph --audit` (terminal) | `audit/` (`findings/`, `poc/`, `evidence/`, `results/`, `store/`, `deps/`) |
 
-As etapas seguintes — a auditoria item a item pelo `ralph --audit`, que roda as
-provas de conceito no sandbox aprovado, e a triagem dos achados — ainda nao
-fazem parte desta versao do harness. O `SURFACE.md` ja sai no formato que o
-`ralph` vai executar.
+A etapa 3 roda fora da conversa: `ralph --audit`, no terminal, audita o
+`SURFACE.md` fase a fase em sessoes frias, roda as provas de conceito no
+sandbox aprovado e um verificador independente julga cada check. Rodar de novo
+reaproveita as fases cujo codigo nao mudou. A triagem dos achados (etapa 4)
+ainda nao faz parte desta versao do harness.
 
 `.spec/security/` fica fora do git (`.git/info/exclude`): guarda o mapa da
-superficie de ataque e, nas etapas seguintes, provas de conceito funcionais.
+superficie de ataque e provas de conceito funcionais.
 
 ## Raiz do plugin
 
@@ -49,6 +51,9 @@ for f in SANDBOX.md sandbox/sandbox.sh sandbox/APPROVED; do
   test -f ".spec/security/$f" && echo "presente: $f" || echo "ausente: $f"
 done
 test -f .spec/security/sandbox/sandbox.sh && bash <plugin>/scripts/check-sandbox.sh .spec/security | tail -n 1
+grep -c '^## Phase [0-9]' .spec/security/SURFACE.md 2>/dev/null
+ls .spec/security/audit/results/*.tsv 2>/dev/null | wc -l
+cat .spec/security/audit/results/*.tsv 2>/dev/null | cut -f2 | sort | uniq -c
 ```
 
 Os dois gates, assim, so leem e conferem: o `check-surface.sh` nunca executa o
@@ -68,6 +73,7 @@ Uma tabela so:
 | `SURFACE.md` | `presente — gate verde` / `presente — gate vermelho` / `ausente` |
 | `ACCESS.md` | `presente — <n> celulas sem gabarito` / `ausente` |
 | `SANDBOX.md` + `sandbox/` | `aprovado` (`approval=current`) / `aprovacao obsoleta` (`stale`) / `nao aprovado` (`none`) / `gate vermelho` / `ausente` |
+| `audit/` | `<n> de <total> fases auditadas — <c> confirmados · <s> suspeitos · <r> rejeitados` / `nao rodada` |
 
 Depois da tabela: as linhas `SUMMARY` dos gates, verbatim, e — quando o `git:`
 do carimbo do `SURFACE.md` difere do `HEAD` — uma linha dizendo que o codigo
@@ -94,11 +100,22 @@ e dona da conversa e dos arquivos.
 6. **Gate do sandbox vermelho, ou `approval` diferente de `current` no
    `SUMMARY` dele** → invoque `security-sandbox`; ela retoma pelo gate e leva
    ao CP2.
-7. **Tudo verde e aprovado** → nao invoque nada. Reporte
-   `Etapas 1 e 2 completas — mapa, matriz de acesso e sandbox aprovado.` Com o
+7. **Tudo verde e aprovado, auditoria nao rodada ou incompleta** → nao invoque
+   nada. Diga para rodar, num terminal fora desta sessao (o run e longo e roda
+   sozinho):
+
+   ```bash
+   ralph --audit --dashboard            # tudo
+   ralph --audit --to 3 --dashboard     # um pedaco, para conferir antes
+   ```
+
+   Run interrompido retoma do ponto: as fases ja auditadas saem do store.
+8. **Auditoria completa** → nao invoque nada. Reporte o placar e onde estao os
+   achados (`.spec/security/audit/results/`, `findings/`, `evidence/`). Com o
    codigo mudado desde o mapa, acrescente que re-rodar `/mktux:security-recon`
-   atualiza o inventario. O `security-auditor` do `/mktux:review-phases` ja usa
-   o `ACCESS.md` como gabarito de autorizacao.
+   atualiza o inventario e que `ralph --audit` de novo reanalisa so o que
+   mudou. O `security-auditor` do `/mktux:review-phases` ja usa o `ACCESS.md`
+   como gabarito de autorizacao.
 
 No Claude Code, invoque via SlashCommand quando disponivel
 (`/mktux:security-recon`, `/mktux:security-sandbox`). No Codex, carregue a skill pelo nome. Se a invocacao
@@ -111,4 +128,5 @@ falhar, recomende a skill por nome — nunca deixe o dev sem proximo passo.
 - **Nunca executa script gerado** — `enumerate.sh` e `deps-audit.sh` rodam so
   dentro da skill de recon, e o `sandbox.sh` so pelo gate live da skill de
   sandbox, sempre depois de lidos.
+- **Nunca roda o `ralph`** — a auditoria e do dev, no terminal.
 - **Nao mexe em git** — nunca `add`, `commit` ou `reset`.

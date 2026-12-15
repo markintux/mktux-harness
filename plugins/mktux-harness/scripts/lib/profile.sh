@@ -19,6 +19,11 @@
 #                            espaco, dos wrappers do ambiente de dev deste stack.
 #                            O check-sandbox.sh reprova o sandbox.sh da auditoria
 #                            que cita qualquer um deles, de qualquer perfil
+#   profile_security_notes <tag>
+#                            (opcional) linhas "- " com o que conferir neste stack
+#                            para uma tag do SURFACE.md (unauth, takes-id, ...).
+#                            O ralph --audit as poe no prompt de analise, abaixo
+#                            do checklist generico da tag; vazio = nada a somar
 #
 # Texto do perfil, fora do profile.sh:
 #   profiles/<nome>/agents/<agent>.md      notas que so um agent le (Claude; o

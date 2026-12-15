@@ -1,6 +1,6 @@
 ---
 name: ralph
-description: Referencia operacional do ralph, o orquestrador que executa um project-phases.md em sessoes frias com quatro gates mecanicos. Use quando o usuario perguntar como rodar o ralph, quando um run falhar e precisar de diagnostico, quando pedir para retomar de uma fase, ou quando perguntar o que significa um veredito de gate.
+description: Referencia operacional do ralph, o orquestrador que executa um project-phases.md em sessoes frias com quatro gates mecanicos, e que no modo --audit audita o SURFACE.md da auditoria de seguranca. Use quando o usuario perguntar como rodar o ralph, quando um run falhar e precisar de diagnostico, quando pedir para retomar de uma fase, quando perguntar o que significa um veredito de gate, ou sobre o ralph --audit e seus achados.
 ---
 
 # mktux — ralph
@@ -30,6 +30,8 @@ acompanhar.
 ralph docs/features/<slug>/project-phases.md            # run completo
 ralph docs/features/<slug>/project-phases.md --from 3   # retoma da fase 3
 ralph docs/features/<slug>/project-phases.md --dashboard # painel neste terminal
+ralph docs/features/<slug>/project-phases.md --to 4     # para depois da fase 4
+ralph --audit --dashboard                               # auditoria de seguranca (ver Modo auditoria)
 ralph-watch                                             # painel em outro terminal
 ralph --help                                            # referencia completa
 ```
@@ -38,10 +40,13 @@ Opcoes que mais importam:
 
 | Flag | Efeito |
 |---|---|
-| `--engine codex\|claude` | engine de implementacao (default: `codex`) |
+| `--engine codex\|claude` | engine (default: `codex`; no `--audit`, `claude`) |
 | `--model <nome>` | modelo da engine |
 | `--effort <nivel>` | raciocinio (codex: `low`..`ultra`, claude: `low`..`max`) |
 | `--from N` | comeca na fase N, limpando do progresso as fases >= N |
+| `--to N` | para depois da fase N |
+| `--audit` | modo auditoria de seguranca (input default `.spec/security/SURFACE.md`) |
+| `--full` | modo auditoria: ignora o store e reanalisa todas as fases da faixa |
 | `--keep-going` | continua apos uma fase falhar (default: para) |
 | `--max-cycles N` | ciclos de correcao por fase (default: 3) |
 | `--no-verify` | desliga o gate 3 |
@@ -337,6 +342,9 @@ bash "$CLAUDE_PLUGIN_ROOT/scripts/mktux-profile.sh" test-cmd   # Codex: $PLUGIN_
 | `RALPH_SNAPSHOT` | `0` roda direto da instalacao do plugin. Default `1`: o run inteiro roda de uma copia tirada no inicio, e um update do plugin no meio do run nao o quebra |
 | `RALPH_VERBOSE` | `1` espelha a saida da engine na tela |
 | `RALPH_DASHBOARD` | `1` liga o painel embutido |
+| `RALPH_POC_TIMEOUT` | modo auditoria: timeout de cada PoC, em segundos (default: 180) |
+| `RALPH_DEPS_TIMEOUT` | modo auditoria: timeout do `deps-audit.sh` (default: 600) |
+| `RALPH_SANDBOX_UP_TIMEOUT` | modo auditoria: timeout do `up` do sandbox (default: 1800) |
 
 No codex, toda sessao do ralph (smoke, implementacao, gate 3) roda com
 `-c features.memories=false`: a memoria nativa traria o historico de sessoes
@@ -356,6 +364,59 @@ arquivo: as sessoes do ralph recebem o limite com folga.
 **Copia do plugin.** Os hooks que a engine roda dentro das sessoes continuam
 vindo da instalacao dela, nao da copia. Depois de atualizar o plugin no codex,
 abra o `codex` no terminal e aprove os hooks antes do proximo run.
+
+## Modo auditoria (`--audit`)
+
+Etapa 3 da auditoria de seguranca (`/mktux:security`). Pre-requisitos: o
+`SURFACE.md` e o `ACCESS.md` do `/mktux:security-recon` e o sandbox aprovado no
+CP2 do `/mktux:security-sandbox`. Engine default: `claude`. No codex, o
+classificador de ciberseguranca da OpenAI recusa a sessao que escreve PoC (as
+fases `[A]`/`[F]`) sem o acesso autorizado de seguranca da OpenAI; a fase
+recusada falha na hora, sem ciclo de correcao, e o relatorio lista quais rodar
+com a outra engine. Cada fase do `SURFACE.md` e um item de auditoria:
+
+1. **Analise**, sessao fria que le o codigo e escreve so em
+   `.spec/security/audit/`: `findings/phase-NN.md` (um `CHECK <ID>:
+   CLEAN|NA|FINDING` por item) e, para cada FINDING, o PoC `poc/<ID>.sh`. Nao
+   tem shell: no claude so Read/Glob/Grep/Write/Edit; no codex roda em
+   `--sandbox workspace-write` (sem rede nem Docker). Nao executa o PoC.
+2. **PoCs**, rodados pelo ralph no sandbox aprovado: `reset` antes de cada um e
+   no fim, com as variaveis do `personas.env` no ambiente. Exit 0 =
+   reproduziu, exit 3 = nao reproduziu; qualquer outro exit, timeout ou exit 3
+   com erro de shell (o script morreu antes do ataque) e PoC quebrado e volta
+   para a analise com a saida.
+3. **Verificador** independente, read-only (claude: `sonnet`; codex:
+   `gpt-6-luna` com esforco `medium`; `RALPH_VERIFY_MODEL`/`RALPH_VERIFY_EFFORT`
+   trocam), julga check a check: `REJECTED` num CLEAN/NA reprova a fase (volta
+   para a analise com o motivo); num FINDING vira o veredito `REJECTED`.
+
+Vereditos finais em `results/phase-NN.tsv`: `CLEAN`, `NA`, `CONFIRMED` (PoC
+reproduziu), `SUSPECT` (achado sem prova), `REJECTED` (verificador discorda).
+Achado nao e falha: o run sai 0 quando todas as fases fecham. O ralph **nunca
+commita** neste modo.
+
+Garantias que abortam o run inteiro (mesmo com `--keep-going`):
+
+- a analise escreveu fora de `.spec/security/audit/` (codigo do projeto ou o
+  proprio `ACCESS.md`): nada e revertido, o relatorio lista o que mudou;
+- o `reset` do sandbox falhou;
+- no preflight: arvore suja, aprovacao do sandbox que nao confere com os
+  arquivos de `sandbox/`, sandbox fora do ar que o `up` nao trouxe de volta, ou
+  `deps-audit.sh` que mexeu no projeto.
+
+Copia de lockfile no contexto de build do sandbox que diverge do repo so gera
+aviso (os PoCs rodam contra as dependencias antigas): re-rode o
+`/mktux:security-sandbox` para atualizar.
+
+**Re-auditoria incremental.** Toda fase auditada fica no store
+(`audit/store/<ckey>/`) com os arquivos de que a analise dependeu: os citados
+na fase, os `where:` do findings e os que a sessao leu (claude: Read no
+transcript; codex: arquivos nomeados nos comandos). Rodar de novo reaproveita,
+sem sessao, a fase cujos arquivos nao mudaram, com a mesma linha no
+`ACCESS.md`. Run interrompido retoma assim; `--from`/`--to` auditam em
+pedacos; `--full` reanalisa tudo.
+
+O sandbox continua de pe no fim: `bash .spec/security/sandbox/sandbox.sh down`.
 
 ## Onde o run deixa rastro
 

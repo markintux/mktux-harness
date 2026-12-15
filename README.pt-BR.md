@@ -298,6 +298,7 @@ scripts/test-ralph.sh      # ralph: portões, ciclos, limites, painel, perfis
 scripts/test-layout.sh     # manifests, perfis, references das skills, hooks, mktux-profile, guarda do core
 scripts/test-check-surface.sh  # gate do inventário de segurança, uma rodada por awk (gawk, mawk, busybox)
 scripts/test-check-sandbox.sh  # gate do sandbox da auditoria, com docker e curl falsos, uma rodada por awk
+scripts/test-ralph-audit.sh    # ralph --audit, com sandbox.sh falso, uma rodada por awk
 ```
 
 ---
@@ -677,10 +678,11 @@ Para mudar a raiz `docs/features/`, defina `MKTUX_SPEC_DIR`.
 
 | Flag | Efeito |
 |---|---|
-| `--engine codex\|claude` | engine de implementação (default: `codex`) |
+| `--engine codex\|claude` | engine (default: `codex`; no `--audit`, `claude`) |
 | `--model <nome>` | modelo da engine |
 | `--effort <nível>` | codex: `low`..`ultra` · claude: `low`..`max` |
 | `--from N` | começa na fase N |
+| `--to N` | para depois da fase N |
 | `--keep-going` | continua após uma fase falhar |
 | `--max-cycles N` | ciclos de correção por fase (default: 3) |
 | `--no-verify` | desliga o portão 3 |
@@ -688,6 +690,8 @@ Para mudar a raiz `docs/features/`, defina `MKTUX_SPEC_DIR`.
 | `--dashboard` | painel ao vivo neste terminal |
 | `--verbose` | espelha a saída da engine na tela |
 | `--no-smoke` | pula o smoke test da engine no preflight |
+| `--audit` | modo auditoria de segurança (ver [Etapa 3](#etapa-3--ralph---audit)) |
+| `--full` | modo auditoria: ignora o store e reanalisa todas as fases da faixa |
 
 ### Comando de teste (portão 2)
 
@@ -752,6 +756,9 @@ que o ralph vai resolver num projeto sem rodar nada:
 | `RALPH_SNAPSHOT` | `0` roda direto da instalação do plugin (default `1`: o run inteiro usa uma cópia tirada no início, e um update do plugin no meio do run não o quebra; os hooks dentro das sessões continuam vindo da instalação da engine) |
 | `RALPH_VERBOSE` | `1` espelha a saída da engine |
 | `RALPH_DASHBOARD` | `1` liga o painel embutido |
+| `RALPH_POC_TIMEOUT` | modo auditoria: timeout de cada PoC, em segundos (default: 180) |
+| `RALPH_DEPS_TIMEOUT` | modo auditoria: timeout do `deps-audit.sh` (default: 600) |
+| `RALPH_SANDBOX_UP_TIMEOUT` | modo auditoria: timeout do `up` do sandbox (default: 1800) |
 | `MKTUX_SPEC_DIR` | raiz dos specs (default `docs/features`) |
 | `MKTUX_HARNESS_ROOT` | usa um clone local em vez do plugin |
 | `MKTUX_BIN_DIR` | onde instalar os wrappers (default `~/.local/bin`) |
@@ -1157,11 +1164,10 @@ mão.
 ## Auditoria de segurança
 
 Auditoria de caixa-branca da aplicação inteira, em etapas com gate mecânico e
-checkpoint humano. Esta versão traz as etapas 1 (o mapa) e 2 (o sandbox). As
-etapas seguintes — a auditoria item a item pelo `ralph --audit`, que roda as
-provas de conceito no sandbox aprovado, e a triagem por causa raiz com o plano
-de correção — chegam nas próximas versões; o `SURFACE.md` já sai no formato que
-o `ralph` vai executar.
+checkpoint humano. Esta versão traz as etapas 1 (o mapa), 2 (o sandbox) e 3 (a
+auditoria item a item pelo `ralph --audit`, que roda as provas de conceito no
+sandbox aprovado). A etapa 4 — a triagem por causa raiz com o plano de
+correção — chega na próxima versão.
 
 O `/mktux:security` mostra o estado e chama o próximo passo.
 
@@ -1242,6 +1248,52 @@ agent. Produz, em `.spec/security/`:
 O perfil de stack diz como o stack serve HTTP, roda migrations, seeders e
 workers, onde escreve e que segredos exige
 (`skills/security-sandbox/references/<perfil>.md`). Precisa de Docker Compose.
+
+### Etapa 3 — `ralph --audit`
+
+```bash
+ralph --audit --dashboard            # o SURFACE.md inteiro
+ralph --audit --to 3                 # um pedaço, para conferir antes do run completo
+ralph --audit --engine codex         # mesmos portões no Codex (ver abaixo)
+```
+
+A engine padrão neste modo é o Claude: o classificador de cibersegurança da
+OpenAI recusa as sessões que escrevem prova de conceito (fases `[A]`/`[F]`), a
+menos que a conta tenha o acesso autorizado de segurança da OpenAI. Fase
+recusada falha na hora, sem ciclo de correção, e o relatório lista as fases
+para rodar com a outra engine.
+
+Roda no terminal, sem ninguém olhando: cada fase do `SURFACE.md` é um item de
+auditoria, numa sessão fria.
+
+1. **Análise.** A sessão lê o código e escreve só em `.spec/security/audit/`:
+   `findings/phase-NN.md` (um `CHECK <ID>: CLEAN|NA|FINDING` por item, com
+   `where:` arquivo:linha) e, para cada achado, uma prova de conceito
+   `poc/<ID>.sh`. Não tem shell (Claude: Read, Glob, Grep, Write, Edit; Codex:
+   `--sandbox workspace-write`, sem rede nem Docker) e nunca roda o PoC.
+2. **PoCs.** O `ralph` roda cada um no sandbox aprovado, com `reset` antes de
+   cada um e no fim, e as personas no ambiente. Exit 0 = reproduziu, exit 3 =
+   não reproduziu; qualquer outro — ou exit 3 depois de erro de shell — é PoC
+   quebrado, que volta para a análise com a saída.
+3. **Verificador independente.** Uma sessão read-only (Claude: `sonnet`;
+   Codex: `gpt-6-luna` com esforço `medium`) julga cada check. Rejeitar um
+   CLEAN/NA devolve a fase; rejeitar um FINDING o torna `REJECTED`.
+
+Vereditos finais em `results/phase-NN.tsv`: `CLEAN`, `NA`, `CONFIRMED`,
+`SUSPECT`, `REJECTED`. Achado não é falha, e o `ralph` nunca commita neste
+modo. O run inteiro aborta — mesmo com `--keep-going` — quando a análise
+escreve fora de `audit/` (nada é revertido; o relatório lista o que mudou),
+quando o `reset` do sandbox falha, ou no preflight: árvore suja, sandbox que não
+confere com a aprovação, sandbox que o `up` não traz de volta, ou
+`deps-audit.sh` que mexeu no projeto. O perfil de stack acrescenta ao checklist
+de cada tag o que conferir naquele stack (`profile_security_notes`).
+
+**Re-auditoria incremental.** Toda fase auditada vai para o store
+(`audit/store/<ckey>/`, chaveado pelo conteúdo, não pelo ID posicional) com os
+arquivos de que a análise dependeu: os citados na fase, os `where:` do findings
+e os que a sessão leu. Rodar de novo reaproveita, sem sessão, toda fase cujos
+arquivos e linha do `ACCESS.md` não mudaram — run interrompido retoma de onde
+parou, e `--from`/`--to` auditam em pedaços. `--full` reanalisa tudo.
 
 ### Matriz de acesso no `/mktux:review-phases`
 
@@ -1379,6 +1431,7 @@ mktux-harness/
     │                                   (claude/, codex/)
     └── scripts/
         ├── lib/profile.sh              contrato do perfil, detecção, fallback por manifest
+        ├── lib/security-*.sh           ralph --audit: preflight, prompts, gates, store, run
         ├── mktux-profile.sh            o perfil, para os agents: name, test-cmd, notes
         ├── ralph.sh                    o orquestrador
         ├── ralph-watch.sh              painel ao vivo, read-only
@@ -1388,6 +1441,7 @@ mktux-harness/
         ├── test-check-surface.sh       suite do check-surface.sh, uma rodada por awk
         ├── check-sandbox.sh            gate do sandbox (estático, --live, --approve)
         ├── test-check-sandbox.sh       suite do check-sandbox.sh, docker e curl falsos
+        ├── test-ralph-audit.sh         suite do ralph --audit, sandbox.sh falso, uma rodada por awk
         └── mktux-setup.sh              instala os wrappers no PATH
 ```
 

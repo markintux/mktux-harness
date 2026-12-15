@@ -152,6 +152,20 @@ done
 
 [ -z "$OFFENDER" ] && exit 0
 
+# Sessao de auditoria (ralph --audit): nada roda no ambiente de dev. Mandar o
+# comando para o Sail levaria a analise ao banco de dev; quem executa e o ralph,
+# no sandbox aprovado, depois da sessao.
+case "${RALPH_SESSION_MODE:-}" in
+  audit|audit-verify)
+    cat >&2 << EOF
+BLOQUEADO pelo sail-guard: sessao de auditoria (ralph --audit).
+Comando "$OFFENDER" nao roda aqui, nem pelo Sail: o ambiente de dev nao entra na auditoria.
+Leia o codigo e escreva o PoC em .spec/security/audit/poc/<ID>.sh; o ralph o executa no sandbox.
+EOF
+    exit 2
+    ;;
+esac
+
 cat >&2 << EOF
 BLOQUEADO pelo sail-guard: este projeto usa Laravel Sail ($SAIL_ROOT/vendor/bin/sail existe).
 Comando "$OFFENDER" rodaria no HOST, onde PHP/banco/redis podem nao existir — e vai falhar (connection refused, php not found).

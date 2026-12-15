@@ -205,7 +205,7 @@ if [ "${1:-}" = ps ]; then echo Up; fi
 if [ "${1:-}" = artisan ]; then exit 1; fi
 SAIL
   chmod +x "$hook_proj/vendor/bin/sail"
-  for mode in verify judge; do
+  for mode in verify judge audit audit-verify; do
     calls="$TMP/hook-$mode.calls"
     : > "$calls"
     out=$(cd "$hook_proj" && echo '{"stop_hook_active":false}' |
@@ -223,6 +223,11 @@ SAIL
     assert_eq 0 "$(wc -l < "$calls" | tr -d ' ')" "$mode: nenhum formatter ou teste por dispatcher ou direto"
     assert_eq 2 "$(RALPH_SESSION_MODE="$mode" pre_bash "$sail_proj" 'php artisan migrate')" "$mode: guarda de seguranca segue ativa"
   done
+  # Sessao da auditoria: o guard bloqueia sem mandar o comando para o Sail (a
+  # analise nao roda nada no ambiente de dev; quem roda PoC e o ralph).
+  RALPH_SESSION_MODE=audit pre_bash "$sail_proj" 'php artisan migrate' > /dev/null
+  assert_contains "$TMP/guard.err" "sessao de auditoria" "audit: guard explica que a sessao e de auditoria"
+  assert_not_contains "$TMP/guard.err" "sail artisan" "audit: guard nao sugere rodar pelo Sail"
   calls="$TMP/hook-impl.calls"; : > "$calls"
   (cd "$hook_proj" && echo '{"stop_hook_active":false}' |
     RALPH_SESSION_MODE=impl HOOK_CALLS="$calls" bash "$DISPATCH" codex-stop) > /dev/null
@@ -949,6 +954,52 @@ else
   bad "tags: vocabulario do check-surface.sh difere da tabela do security-surface.md"
   diff <(printf '%s\n' "$gate_tags") <(printf '%s\n' "$agent_tags") | sed 's/^/         /'
 fi
+
+# O ralph --audit monta o checklist do prompt por tag: tag do gate sem entrada
+# no SEC_TAG_VOCAB ou no sec_tag_checklist chega a sessao sem orientacao.
+prompt_vocab=$(sed -n 's/^SEC_TAG_VOCAB="\(.*\)"$/\1/p' "$PLUGIN/scripts/lib/security-prompts.sh" | tr ' ' '\n' | grep -v '^$')
+if [ -n "$prompt_vocab" ] && [ "$(printf '%s\n' "$gate_tags" | tr '\n' ' ')" = "$(printf '%s\n' "$(LC_ALL=C sort <<< "$prompt_vocab")" | tr '\n' ' ')" ]; then
+  ok "tags: SEC_TAG_VOCAB do ralph --audit igual ao do check-surface.sh"
+else
+  bad "tags: SEC_TAG_VOCAB (security-prompts.sh) difere do check-surface.sh"
+fi
+gate_order=$(sed -n 's/.*n = split("\(unauth[a-z -]*\)", v, " ").*/\1/p' "$PLUGIN/scripts/check-surface.sh")
+assert_eq "$gate_order" "$(tr '\n' ' ' <<< "$prompt_vocab" | sed 's/ $//')" "tags: SEC_TAG_VOCAB na mesma ordem do gate"
+checklist_tags=$(awk '/^sec_tag_checklist\(\)/{f=1; next} f && /^}/{exit} f && /^    [a-z-]+\)/{sub(/^    /, ""); sub(/\).*/, ""); print}' \
+  "$PLUGIN/scripts/lib/security-prompts.sh" | LC_ALL=C sort)
+if [ -n "$checklist_tags" ] && [ "$checklist_tags" = "$gate_tags" ]; then
+  ok "tags: sec_tag_checklist cobre exatamente o vocabulario"
+else
+  bad "tags: sec_tag_checklist difere do vocabulario"
+  diff <(printf '%s\n' "$gate_tags") <(printf '%s\n' "$checklist_tags") | sed 's/^/         /'
+fi
+# Notas de seguranca dos perfis: so linhas "- ", so para tag do vocabulario.
+for profile_sh in "$PLUGIN"/profiles/*/profile.sh; do
+  pname=$(basename "$(dirname "$profile_sh")")
+  ( . "$profile_sh" > /dev/null 2>&1 && declare -F profile_security_notes > /dev/null ) || continue
+  notes_bad=$(
+    . "$profile_sh" > /dev/null 2>&1
+    for t in $gate_tags; do profile_security_notes "$t" | grep -v '^- ' | sed "s/^/$t: /"; done
+    profile_security_notes nao-existe | sed 's/^/nao-existe: /'
+  )
+  if [ -z "$notes_bad" ]; then
+    ok "perfil $pname: profile_security_notes so emite linhas \"- \" de tags do vocabulario"
+  else
+    bad "perfil $pname: profile_security_notes fora do formato:"
+    printf '%s\n' "$notes_bad" | head -5 | sed 's/^/         /'
+  fi
+done
+
+# Hash de aprovacao do sandbox: o ralph --audit recalcula com a MESMA receita
+# do check-sandbox.sh (o test-ralph-audit.sh compara os dois numa arvore real).
+for f in "$PLUGIN/scripts/check-sandbox.sh" "$PLUGIN/scripts/lib/security-preflight.sh"; do
+  if grep -qF -- '-path "$SB/.gate" -o -path "$SB/.state" \) -prune -o -type f ! -path "$SB/APPROVED" -print0' "$f" \
+    || grep -qF -- '-path "$sb/.gate" -o -path "$sb/.state" \) -prune -o -type f ! -path "$sb/APPROVED" -print0' "$f"; then
+    ok "hash de aprovacao: $(basename "$f") exclui .gate, .state e APPROVED"
+  else
+    bad "hash de aprovacao: $(basename "$f") mudou a selecao de arquivos"
+  fi
+done
 
 # Item de advisories: o gate, o agent que o escreve e a skill que o ralph vai
 # ler reconhecem o item pelo mesmo caminho entre crases.

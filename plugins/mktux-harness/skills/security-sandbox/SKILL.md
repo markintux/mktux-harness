@@ -329,8 +329,10 @@ Uma tabela:
 Linhas finais: o veredito do gate com os campos do `SUMMARY` (`live`,
 `reset_seconds`, `approval`, `errors`, `warnings`); dependencias sem fake; que o
 sandbox esta desligado. Depois, o proximo passo: esta skill nao executa prova de
-conceito — o sandbox aprovado e onde o loop de auditoria vai roda-las, um item
-de auditoria por vez, com reset entre eles. `/mktux:security` mostra o estado da
+conceito — o sandbox aprovado e onde o `ralph --audit` as roda, um item de
+auditoria por vez, com reset entre eles. Diga para rodar no terminal, fora
+desta sessao: `ralph --audit --dashboard` (ou `--to 3` para conferir um pedaco
+antes); o ralph sobe o sandbox sozinho. `/mktux:security` mostra o estado da
 auditoria e o que falta.
 
 ## Orcamento de handoff
