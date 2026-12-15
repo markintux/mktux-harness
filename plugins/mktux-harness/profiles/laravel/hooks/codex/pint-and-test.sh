@@ -8,7 +8,9 @@
 # Logo: vermelho -> emitimos block (Codex corrige); verde -> não bloqueia.
 set -euo pipefail
 
-[[ "${RALPH_SESSION_MODE:-}" == "verify" || "${RALPH_SESSION_MODE:-}" == "judge" ]] && exit 0
+# Sessoes de leitura (gate 3, juiz) e da auditoria (analise e verificador): nada
+# de codigo do projeto a formatar nem suite a rodar.
+case "${RALPH_SESSION_MODE:-}" in verify|judge|audit|audit-verify) exit 0 ;; esac
 
 input=$(cat)
 

@@ -115,6 +115,9 @@ fi
 M_ENGINE=""; M_MODEL=""; M_EFFORT=""; M_VERIFY=""; M_MAXCYCLES=""
 M_TESTCMD=""; M_INPUT=""; M_BRANCH=""; M_PID=""; M_TOTAL=0
 M_START=0; M_START_ISO=""; M_UPDATED=0; M_STATUS=""; M_RUNLOG=""
+# Modo auditoria (ralph --audit): placar de achados, fases tiradas do store e o
+# que o ralph faz fora de uma sessao (reset do sandbox, PoC, verificador).
+M_MODE=""; M_FINDINGS=""; M_REUSED=""; M_ACTIVITY=""
 
 P_N=0; T_N=0
 P_SEQ=(); P_NUM=(); P_STATUS=(); P_CYCLE=(); P_START=(); P_DUR=(); P_GATES=(); P_TITLE=()
@@ -131,6 +134,7 @@ read_state() {
   W_ACTIVE=0; W_UNTIL=0; W_COUNT=0; W_MAX=0
   L_KIND=""; L_PATH=""
   CUR_SEQ=0
+  M_MODE=""; M_FINDINGS=""; M_REUSED=""; M_ACTIVITY=""
 
   [ -f "$STATE_FILE" ] || return 1
 
@@ -154,6 +158,10 @@ read_state() {
           updated)    M_UPDATED="$b" ;;
           status)     M_STATUS="$b" ;;
           run_log)    M_RUNLOG="$b" ;;
+          mode)       M_MODE="$b" ;;
+          findings)   M_FINDINGS="$b" ;;
+          reused)     M_REUSED="$b" ;;
+          activity)   M_ACTIVITY="$b" ;;
         esac
         ;;
       PHASE)
@@ -275,6 +283,7 @@ status_pair_v() {
     running)  __p='▶ Em execução';  __c="${C_YELLOW}${__p}${C_RESET}" ;;
     failed)   __p='✗ Falhou';      __c="${C_RED}${__p}${C_RESET}" ;;
     manual)   __p='◇ Manual';      __c="${C_YELLOW}${__p}${C_RESET}" ;;
+    finding)  __p='⚑ Achado';      __c="${C_RED}${__p}${C_RESET}" ;;
     skipped)  __p='– Pulada';      __c="${C_GREY}${__p}${C_RESET}" ;;
     *)        __p='· Pendente';    __c="${C_GREY}${__p}${C_RESET}" ;;
   esac
@@ -457,7 +466,11 @@ build_header() {
     && elapsed=$((M_UPDATED - M_START))
 
   add_top ""
-  add_top "${C_BOLD}${C_CYAN}RALPH${C_RESET}"
+  if [ "$M_MODE" = "audit" ]; then
+    add_top "${C_BOLD}${C_CYAN}RALPH${C_RESET} ${C_GREY}· auditoria de seguranca${C_RESET}"
+  else
+    add_top "${C_BOLD}${C_CYAN}RALPH${C_RESET}"
+  fi
   add_top ""
 
   col=$(((COLS - 4) / 3))
@@ -498,6 +511,8 @@ build_panels() {
   ph_done=$(($(count_status done) + $(count_status skipped)))
   ph_total=$P_N
   tk_done=$(count_tasks done)
+  # Na auditoria, check com achado tambem esta julgado.
+  tk_done=$((tk_done + $(count_tasks finding)))
   # Task manual nunca vira "done" (e procedimento de quem conduz, fora dos
   # gates): conta-la no total deixaria a barra abaixo de 100% num run completo.
   tk_total=$((T_N - $(count_tasks manual)))
@@ -521,8 +536,15 @@ build_panels() {
   ln=$((ln + 1)); L[$ln]=""; LP[$ln]=""
 
   ln=$((ln + 1))
-  printf -v tmp '%sTeste:%s  %s' "$C_CYAN" "$C_RESET" "${M_TESTCMD:-—}"; L[$ln]="$tmp"
-  printf -v tmp 'Teste:  %s' "${M_TESTCMD:-—}"; LP[$ln]="$tmp"
+  if [ "$M_MODE" = "audit" ]; then
+    local ach="${M_FINDINGS:-—}"
+    [ "${M_REUSED:-0}" -gt 0 ] 2> /dev/null && ach="$ach · ${M_REUSED} fase(s) do store"
+    printf -v tmp '%sAchados:%s %s' "$C_CYAN" "$C_RESET" "$ach"; L[$ln]="$tmp"
+    printf -v tmp 'Achados: %s' "$ach"; LP[$ln]="$tmp"
+  else
+    printf -v tmp '%sTeste:%s  %s' "$C_CYAN" "$C_RESET" "${M_TESTCMD:-—}"; L[$ln]="$tmp"
+    printf -v tmp 'Teste:  %s' "${M_TESTCMD:-—}"; LP[$ln]="$tmp"
+  fi
   ln=$((ln + 1))
   printf -v tmp '%sPlano:%s  %s' "$C_CYAN" "$C_RESET" "${M_INPUT:-—}"; L[$ln]="$tmp"
   printf -v tmp 'Plano:  %s' "${M_INPUT:-—}"; LP[$ln]="$tmp"
@@ -564,6 +586,11 @@ build_panels() {
   rn=$((rn + 1))
   printf -v tmp '%sTempo:%s  %s' "$C_CYAN" "$C_RESET" "$tempo_txt"; R[$rn]="$tmp"
   printf -v tmp 'Tempo:  %s' "$tempo_txt"; RP[$rn]="$tmp"
+  if [ "$M_MODE" = "audit" ]; then
+    rn=$((rn + 1))
+    printf -v tmp '%sAgora:%s  %s' "$C_CYAN" "$C_RESET" "${M_ACTIVITY:-—}"; R[$rn]="$tmp"
+    printf -v tmp 'Agora:  %s' "${M_ACTIVITY:-—}"; RP[$rn]="$tmp"
+  fi
 
   local limite_c limite_p
   if [ "$W_ACTIVE" = "1" ]; then

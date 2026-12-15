@@ -99,3 +99,97 @@ profile_hook() {
 # ele aponta para os containers do dev, nao para o projeto Compose isolado. O
 # check-sandbox.sh reprova o sandbox.sh que o cita.
 profile_dev_wrappers() { echo sail; }
+
+# Auditoria de seguranca (ralph --audit): o que conferir NESTE stack para cada
+# tag do SURFACE.md. O checklist generico vem do core; isto so acrescenta os
+# nomes concretos do framework. Uma linha "- " por ponto; tag sem nota = nada.
+profile_security_notes() {
+  case "$1" in
+    unauth) cat << 'EOT'
+- grupo de rotas e middleware: `auth`/`auth:sanctum` cobre a rota de fato? `withoutMiddleware`, rota registrada fora do grupo, componente Livewire montado em pagina publica
+EOT
+      ;;
+    takes-id) cat << 'EOT'
+- `findOrFail($id)` ou route model binding sem escopo do dono (`scopeBindings()`, `where('user_id', ...)`, relacao do usuario) nem `$this->authorize`/`Gate::authorize`/policy
+EOT
+      ;;
+    mutates) cat << 'EOT'
+- `authorize()` de FormRequest que so retorna `true`; validacao (`$request->validate`/`rules()`) de todo campo gravado
+- excecoes de CSRF (`validateCsrfTokens(except: ...)` ou `$except` do VerifyCsrfToken) cobrindo rota que muta
+EOT
+      ;;
+    mass-assign) cat << 'EOT'
+- `create($request->all())`, `fill`/`update` com o request inteiro, `$guarded = []`, `Model::unguard()`; `$fillable` com role, is_admin, owner_id, preco, status
+- propriedade publica de componente Livewire gravavel pelo cliente sem `#[Locked]` (id, preco, dono)
+EOT
+      ;;
+    raw-query) cat << 'EOT'
+- `DB::raw`, `whereRaw`, `selectRaw`, `orderByRaw`, `havingRaw`, `DB::select`/`DB::statement` com interpolacao em vez de binding (`?`)
+- `orderBy($request->input(...))` ou nome de coluna do request sem allowlist
+EOT
+      ;;
+    upload) cat << 'EOT'
+- regra `mimes`/`mimetypes` (pelo conteudo) x `extensions` ou nada (nome do cliente); `max:` presente
+- `storeAs(..., getClientOriginalName())`, disco `public`, arquivo servido de volta como HTML/SVG
+EOT
+      ;;
+    file-path) cat << 'EOT'
+- `response()->download`/`file`, `Storage::get`/`path`, `storage_path`/`base_path` com caminho vindo do request
+EOT
+      ;;
+    outbound-http) cat << 'EOT'
+- `Http::get($url)`/`Http::post` com URL do usuario; `Http::timeout`/`connectTimeout` ausente; redirects seguidos
+EOT
+      ;;
+    redirect) cat << 'EOT'
+- `redirect($request->input(...))`, `redirect()->to`/`away`, `intended()` com valor gravado a partir do request
+EOT
+      ;;
+    renders-html) cat << 'EOT'
+- Blade `{!! !!}`, `Str::markdown`/`markdown()` sem `html_input => 'strip'`, `@php echo`, HTML montado em componente
+EOT
+      ;;
+    exec) cat << 'EOT'
+- `exec`, `shell_exec`, `system`, `passthru`, `proc_open`, `Process::run("... $x")` em string (shell) x array; `Artisan::call` com parametro do request
+EOT
+      ;;
+    deserialize) cat << 'EOT'
+- `unserialize`, `decrypt()`/`Crypt::decrypt` (desserializa por padrao; `decryptString` nao) sobre dado do cliente; APP_KEY exposta = cookie forjado
+EOT
+      ;;
+    auth-flow) cat << 'EOT'
+- `RateLimiter`/`throttle` no login e no reset; `session()->regenerate()` depois de autenticar; `auth.passwords.*.expire`; middleware `verified` nas rotas que exigem e-mail confirmado
+EOT
+      ;;
+    token) cat << 'EOT'
+- `Str::random` (criptografico) x `rand`/`uniqid`/`md5(time())`; `hash_equals`; Sanctum: `abilities` e `sanctum.expiration`
+EOT
+      ;;
+    privileged) cat << 'EOT'
+- `@can`/`@role` so na view x `can:` middleware, `Gate::authorize` ou policy na acao; acesso a painel administrativo (`canAccessPanel` e afins)
+EOT
+      ;;
+    money) cat << 'EOT'
+- `DB::transaction` + `lockForUpdate()` no saldo/estoque; cast `decimal` (nao float) e centavos inteiros
+EOT
+      ;;
+    pii) cat << 'EOT'
+- model devolvido inteiro (`toArray`/`toJson`, resposta JSON) sem `$hidden` ou API Resource; `Log::` com o request inteiro
+EOT
+      ;;
+    webhook-in) cat << 'EOT'
+- rota do webhook fora do CSRF (necessario) mas sem verificar assinatura (`hash_equals(hash_hmac(...))`) sobre o corpo cru (`$request->getContent()`)
+- job do webhook idempotente (`ShouldBeUnique`, chave do evento gravada)
+EOT
+      ;;
+    rate-sensitive) cat << 'EOT'
+- `throttle:` na rota ou `RateLimiter::for`; a chave (`$request->ip()`, usuario, e-mail) atras de proxy (`TrustProxies`) e contornavel?
+EOT
+      ;;
+    third-party) cat << 'EOT'
+- credencial em `config/services.php` lendo `env()` (nunca literal); `Http::timeout`/`retry` e excecao tratada sem liberar o fluxo
+EOT
+      ;;
+  esac
+  return 0
+}

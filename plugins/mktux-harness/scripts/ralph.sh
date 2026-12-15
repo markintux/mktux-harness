@@ -22,7 +22,7 @@
 #   ralph [opcoes] [caminho-do-arquivo]
 #
 # Opcoes:
-#   --engine codex|claude    engine de implementacao (default: codex)
+#   --engine codex|claude    engine (default: codex; no --audit, claude)
 #   --model <nome>           modelo da engine (default: o configurado na engine)
 #   --effort <nivel>         raciocinio (codex: low..ultra | claude: low..max)
 #   --no-smoke               pula o smoke test da engine no preflight
@@ -32,10 +32,14 @@
 #                            log linear de sempre, e o painel roda em outro
 #                            terminal com `ralph-watch`
 #   --from N                 comeca na fase N (limpa do progresso as fases >= N)
+#   --to N                   para depois da fase N (fases > N ficam para outro run)
 #   --keep-going             continua apos uma fase falhar (default: para)
 #   --max-cycles N           ciclos de correcao por fase (default: 3)
 #   --no-verify              desliga o gate 3 (equivale a RALPH_VERIFY=off)
 #   --test-cmd "<cmd>"       comando de teste do projeto (gate 2)
+#   --audit                  modo auditoria de seguranca (ver "Modo auditoria")
+#   --full                   modo auditoria: ignora o store e reanalisa todas as
+#                            fases da faixa (continua arquivando)
 #
 # Input (primeiro arquivo posicional). O caso normal e passar o caminho:
 #     ralph docs/features/<slug>/project-phases.md
@@ -121,6 +125,35 @@
 # abort, todo gate 2 falharia queimando ciclos de correcao) e acrescenta notas
 # ao prompt. Contrato em scripts/lib/profile.sh.
 #
+# Modo auditoria (--audit), etapa 3 da auditoria de seguranca:
+#   Input default .spec/security/SURFACE.md (/mktux:security-recon); engine
+#   default claude (o classificador de ciberseguranca da OpenAI recusa a sessao
+#   que escreve PoC; fase recusada falha sem ciclo de correcao). Cada fase
+#   e um item de auditoria: sessao de ANALISE (claude: Read/Glob/Grep/Write/
+#   Edit, sem shell; codex: sandbox workspace-write, sem rede nem Docker) ->
+#   PoCs executados PELO ralph no sandbox aprovado (/mktux:security-sandbox) ->
+#   verificador independente read-only (claude: sonnet; codex: gpt-6-luna com
+#   esforco medio; RALPH_VERIFY_MODEL/RALPH_VERIFY_EFFORT trocam). Nunca
+#   commita. Artefatos em .spec/security/audit/ (fora do git):
+#     findings/phase-NN.md  poc/<ID>.sh  evidence/<ID>.cycle-C.log
+#     results/phase-NN.tsv  9 colunas TAB: ID, veredito, evidencia, nota, ckey,
+#                           owasp, severity-hint, deps_hash, poc
+#     store/<ckey>/         analise arquivada por check (re-auditoria incremental)
+#   Preflight: arvore limpa, sandbox/APPROVED igual ao hash dos arquivos de
+#   sandbox/ (o algoritmo do check-sandbox.sh), aviso quando uma copia de
+#   lockfile no contexto de build diverge do repo, sandbox de pe (fora do ar, o
+#   ralph roda o `up` dele) e o deps-audit.sh rodado uma vez, no host.
+#   Gates: 0 engine terminou · 1 analise integra (arvore intocada fora de
+#   audit/ — senao aborta o run inteiro — e findings no formato) · 2 PoCs
+#   (reset antes de cada um e no fim; personas.env no ambiente; exit 0 =
+#   CONFIRMED, 3 = SUSPECT, 3 com erro de shell ou outro exit = PoC quebrado)
+#   · 3 verificador (REJECTED em CLEAN/NA reprova; em FINDING vira REJECTED,
+#   para a triagem). Achado nao e falha: exit 0 se todas as fases fecharam.
+#   Re-auditoria incremental: fase cujos checks estao no store com os mesmos
+#   arquivos (sha256), a mesma linha do ACCESS.md e a mesma versao do prompt e
+#   reaproveitada sem sessao. --full ignora o store; --from/--to delimitam a
+#   faixa (auditar em pedacos). Codigo em scripts/lib/security-*.sh.
+#
 # Variaveis de ambiente:
 #   RALPH_TEST_CMD           comando de teste (gate 2); --test-cmd tem prioridade
 #   RALPH_VERIFY             gate 3: always (default) | auto | off
@@ -155,6 +188,9 @@
 #                            detecta na config de usuario do claude ou do codex)
 #   RALPH_VERBOSE            1 espelha a saida da engine na tela (default: 0)
 #   RALPH_DASHBOARD          1 liga o painel embutido (igual a --dashboard)
+#   RALPH_POC_TIMEOUT        modo auditoria: timeout de cada PoC em s (default: 180)
+#   RALPH_DEPS_TIMEOUT       modo auditoria: timeout do deps-audit.sh em s (default: 600)
+#   RALPH_SANDBOX_UP_TIMEOUT modo auditoria: timeout do `up` do sandbox em s (default: 1800)
 #
 # Estado do run (sempre publicado, com ou sem --dashboard):
 #   .phases/state/run.tsv    snapshot TSV reescrito de forma atomica a cada
@@ -222,9 +258,14 @@ fi
 # preflight, tambem apaga a copia.
 trap '[ -z "${RALPH_SNAPSHOT_DIR:-}" ] || rm -rf "$RALPH_SNAPSHOT_DIR"' EXIT
 
-ENGINE="codex"
+# Vazio = sem --engine: codex na implementacao, claude na auditoria (o
+# classificador de ciberseguranca da OpenAI recusa a sessao que escreve PoC).
+ENGINE=""
 INPUT_FILE=""
 FROM_PHASE=0
+TO_PHASE=0
+AUDIT=0
+AUDIT_FULL=0
 KEEP_GOING=false
 TEST_CMD_FLAG=""
 MAX_CYCLES="${RALPH_MAX_CYCLES:-3}"
@@ -253,6 +294,10 @@ while [[ $# -gt 0 ]]; do
     --engine=*)    ENGINE="${1#*=}"; shift ;;
     --from)        FROM_PHASE="$2"; shift 2 ;;
     --from=*)      FROM_PHASE="${1#*=}"; shift ;;
+    --to)          TO_PHASE="$2"; shift 2 ;;
+    --to=*)        TO_PHASE="${1#*=}"; shift ;;
+    --audit)       AUDIT=1; shift ;;
+    --full)        AUDIT_FULL=1; shift ;;
     --max-cycles)  MAX_CYCLES="$2"; shift 2 ;;
     --max-cycles=*) MAX_CYCLES="${1#*=}"; shift ;;
     --test-cmd)    TEST_CMD_FLAG="$2"; shift 2 ;;
@@ -270,6 +315,10 @@ while [[ $# -gt 0 ]]; do
     *)             INPUT_FILE="$1"; shift ;;
   esac
 done
+
+if [ -z "$ENGINE" ]; then
+  if [ "$AUDIT" -eq 1 ]; then ENGINE="claude"; else ENGINE="codex"; fi
+fi
 
 PHASES_DIR=".phases"
 LOG_DIR=".phases/logs"
@@ -364,6 +413,13 @@ fi
 . "$RALPH_LIB"
 # shellcheck disable=SC1091
 . "$(dirname "$RALPH_LIB")/phase-context.sh"
+# Modo auditoria (--audit): funcoes e estado em libs proprias, carregadas
+# sempre (so definem); o main() desvia para sec_main quando AUDIT=1.
+for _sec_lib in security-preflight security-prompts security-gates security-store security-run; do
+  # shellcheck disable=SC1090
+  . "$(dirname "$RALPH_LIB")/$_sec_lib.sh"
+done
+unset _sec_lib
 TELEMETRY_BIN="$(dirname "$RALPH_LIB")/../telemetry.py"
 
 telemetry_finish() {
@@ -425,6 +481,16 @@ fmt_ts() {
 
 resolve_input_file() {
   if [ -n "$INPUT_FILE" ]; then
+    return 0
+  fi
+
+  if [ "$AUDIT" -eq 1 ]; then
+    INPUT_FILE="$SEC_DIR/SURFACE.md"
+    if [ ! -f "$INPUT_FILE" ]; then
+      fail "Modo auditoria sem $INPUT_FILE: rode /mktux:security-recon (etapa 1) e"
+      fail "/mktux:security-sandbox (etapa 2) antes de ralph --audit."
+      exit 1
+    fi
     return 0
   fi
 
@@ -1044,6 +1110,20 @@ preflight_checks() {
     exit 1
   fi
 
+  if ! [[ "$TO_PHASE" =~ ^[0-9]+$ ]]; then
+    fail "Valor invalido para --to: '$TO_PHASE'. Use um numero inteiro (ex: --to 8)."
+    exit 1
+  fi
+  if [ "$TO_PHASE" -gt 0 ] && [ "$TO_PHASE" -lt "$FROM_PHASE" ]; then
+    fail "--to $TO_PHASE vem antes de --from $FROM_PHASE: nenhuma fase na faixa."
+    exit 1
+  fi
+
+  if [ "$AUDIT_FULL" -eq 1 ] && [ "$AUDIT" -eq 0 ]; then
+    fail "--full so existe no modo auditoria (ralph --audit --full)."
+    exit 1
+  fi
+
   if ! [[ "$MAX_CYCLES" =~ ^[0-9]+$ ]] || [ "$MAX_CYCLES" -lt 1 ]; then
     fail "Valor invalido para --max-cycles: '$MAX_CYCLES'. Use um inteiro >= 1."
     exit 1
@@ -1077,10 +1157,12 @@ preflight_checks() {
   # O verificador le codigo e preenche um checklist: nao precisa do modelo de
   # implementacao. Sem um default barato por engine, o gate 3 rodaria no modelo
   # (e no effort) do config global — uma sessao cara por fase.
+  # Na auditoria o verificador julga se o codigo e vulneravel — mais dificil
+  # que conferir uma task: sonnet no claude, esforco medio no codex.
   if [ -n "${RALPH_VERIFY_MODEL:-}" ]; then
     VERIFY_MODEL="$RALPH_VERIFY_MODEL"
   elif [[ "$ENGINE" == "claude" ]]; then
-    VERIFY_MODEL="haiku"
+    if [ "$AUDIT" -eq 1 ]; then VERIFY_MODEL="sonnet"; else VERIFY_MODEL="haiku"; fi
   else
     VERIFY_MODEL="gpt-6-luna"
   fi
@@ -1091,7 +1173,7 @@ preflight_checks() {
   if [ -n "${RALPH_VERIFY_EFFORT:-}" ]; then
     VERIFY_EFFORT="$RALPH_VERIFY_EFFORT"
   elif [[ "$ENGINE" == "codex" ]]; then
-    VERIFY_EFFORT="low"
+    if [ "$AUDIT" -eq 1 ]; then VERIFY_EFFORT="medium"; else VERIFY_EFFORT="low"; fi
   fi
 
   ENGINE_VERIFY_ARGS=()
@@ -1152,15 +1234,27 @@ preflight_checks() {
   validate_input_format
   exclude_run_dirs
 
-  # Arvore limpa: 'git add -A' da primeira fase engoliria trabalho nao commitado.
+  # Arvore limpa: 'git add -A' da primeira fase engoliria trabalho nao
+  # commitado. Na auditoria, o que se audita e o codigo em HEAD.
   if [ -n "$(git status --porcelain)" ]; then
-    fail "Arvore de trabalho suja. ralph commita por fase e engoliria suas mudancas."
-    fail "Commite ou stashe antes de rodar:"
+    if [ "$AUDIT" -eq 1 ]; then
+      fail "Arvore de trabalho suja. A auditoria julga o codigo em HEAD e confere que a"
+      fail "analise nao mexeu no projeto. Commite ou stashe antes de rodar:"
+    else
+      fail "Arvore de trabalho suja. ralph commita por fase e engoliria suas mudancas."
+      fail "Commite ou stashe antes de rodar:"
+    fi
     git status --short | sed 's/^/    /'
     exit 1
   fi
 
-  resolve_test_cmd
+  # Auditoria nao roda suite de testes (gate 2 = PoCs no sandbox): so o perfil,
+  # que acrescenta as notas do stack ao checklist por tag.
+  if [ "$AUDIT" -eq 1 ]; then
+    resolve_profile
+  else
+    resolve_test_cmd
+  fi
   resolve_hook_isolation
   resolve_engine_memory
   resolve_instruction_docs
@@ -1172,6 +1266,12 @@ preflight_checks() {
     warn "Smoke test pulado (--no-smoke / RALPH_SMOKE=0)"
   else
     engine_smoke_test
+  fi
+
+  # Depois do smoke: o `up` do sandbox e a auditoria de dependencias demoram,
+  # e nao valem nada se a engine nao responde.
+  if [ "$AUDIT" -eq 1 ]; then
+    preflight_security
   fi
 }
 
@@ -1372,7 +1472,14 @@ state_publish() {
       updated    "$(date +%s)" \
       status     "$RUN_STATUS" \
       run_log    "$RUN_LOG" \
-      dashboard  "$DASHBOARD"
+      dashboard  "$DASHBOARD" \
+      mode       "$([ "$AUDIT" -eq 1 ] && echo audit || echo impl)"
+    if [ "$AUDIT" -eq 1 ]; then
+      printf 'META\t%s\t%s\n' \
+        findings "${SEC_FINDINGS_META:-}" \
+        reused   "${SEC_REUSED:-0}" \
+        activity "${SEC_ACTIVITY:-}"
+    fi
 
     for ((i = 1; i <= PH_TOTAL; i++)); do
       gates=""
@@ -2328,7 +2435,7 @@ run_engine() {
   # verify (gate 3) e judge (contestacao com o gate 2 vermelho) sao sessoes de
   # leitura: mesmo modelo barato, mesmas travas de escrita.
   local model_args=() read_only=0
-  if [[ "$mode" == "verify" || "$mode" == "judge" ]]; then
+  if [[ "$mode" == "verify" || "$mode" == "judge" || "$mode" == "audit-verify" ]]; then
     read_only=1
     if [ "$ENGINE_VERIFY_APPEAL" -eq 1 ]; then
       model_args=(${ENGINE_VERIFY_APPEAL_ARGS[@]+"${ENGINE_VERIFY_APPEAL_ARGS[@]}"})
@@ -2365,6 +2472,15 @@ run_engine() {
         run_logged "$log_file" "$prompt_file" codex exec --color never --sandbox read-only \
           ${ENGINE_ISOLATION_ARGS[@]+"${ENGINE_ISOLATION_ARGS[@]}"} \
           ${model_args[@]+"${model_args[@]}"} \
+          -o "$(last_message_file "$log_file")" - || rc=$?
+      elif [ "$mode" = "audit" ]; then
+        # Analise da auditoria: escreve so em .spec/security/audit/ e nunca
+        # executa o PoC. workspace-write tira a rede e o socket do Docker da
+        # sessao (quem roda PoC e o ralph, no sandbox); a escrita fora de
+        # audit/ o gate 1 pega.
+        run_logged "$log_file" "$prompt_file" codex exec --color never --sandbox workspace-write \
+          ${ENGINE_ISOLATION_ARGS[@]+"${ENGINE_ISOLATION_ARGS[@]}"} \
+          ${ENGINE_IMPL_ARGS[@]+"${ENGINE_IMPL_ARGS[@]}"} \
           -o "$(last_message_file "$log_file")" - || rc=$?
       else
         # -o tambem aqui: a mensagem final carrega as contestacoes da sessao e
@@ -2404,6 +2520,19 @@ run_engine() {
           -p \
           --disallowedTools "Write,Edit,NotebookEdit,Bash" \
           --output-format "$ro_format" || rc=$?
+      elif [ "$mode" = "audit" ]; then
+        # Analise da auditoria: le o codigo e escreve findings e PoCs; sem
+        # shell (quem roda PoC e o ralph, no sandbox). --tools tira o resto da
+        # sessao (sob --dangerously-skip-permissions a allowlist nao restringe).
+        # A escrita fora de audit/ o gate 1 pega e aborta o run.
+        run_logged "$log_file" "$prompt_file" env -u CLAUDECODE claude --dangerously-skip-permissions \
+          --strict-mcp-config --disable-slash-commands \
+          --tools "Read,Glob,Grep,Write,Edit" \
+          ${ENGINE_ISOLATION_ARGS[@]+"${ENGINE_ISOLATION_ARGS[@]}"} \
+          ${ENGINE_IMPL_ARGS[@]+"${ENGINE_IMPL_ARGS[@]}"} \
+          -p \
+          --disallowedTools "Bash,NotebookEdit" \
+          --output-format json || rc=$?
       else
         # JSON: o exit code do CLI e sinal fraco; o gate 0 le is_error.
         run_logged "$log_file" "$prompt_file" env -u CLAUDECODE claude --dangerously-skip-permissions \
@@ -3738,6 +3867,10 @@ RUN_STAMP="$(date '+%Y%m%d-%H%M%S')"
 main() {
   preflight_checks
   telemetry_start
+  if [ "$AUDIT" -eq 1 ]; then
+    sec_main
+    return
+  fi
   split_phases
   apply_from_override
   archive_orphan_logs
@@ -3758,6 +3891,7 @@ main() {
   echo ""
   log "$total_phases fases para implementar (engine: $ENGINE, max-cycles: $MAX_CYCLES)"
   [ "$FROM_PHASE" -gt 1 ] && log "Iniciando a partir da fase $FROM_PHASE"
+  [ "$TO_PHASE" -gt 0 ] && log "Parando depois da fase $TO_PHASE"
   echo ""
 
   state_init
@@ -3767,6 +3901,9 @@ main() {
     listed=$((listed + 1))
     if [ "$num" -lt "$FROM_PHASE" ]; then
       echo -e "  ${BLUE}[$num] $title (pulada por --from)${NC}"
+      PH_STATUS[$listed]="skipped"
+    elif [ "$TO_PHASE" -gt 0 ] && [ "$num" -gt "$TO_PHASE" ]; then
+      echo -e "  ${BLUE}[$num] $title (pulada por --to)${NC}"
       PH_STATUS[$listed]="skipped"
     elif is_phase_done "$file"; then
       echo -e "  ${GREEN}[$num] $title (ja completada)${NC}"
@@ -3795,6 +3932,12 @@ main() {
 
     if [ "$num" -lt "$FROM_PHASE" ]; then
       log "Pulando Phase $num: $title (antes de --from $FROM_PHASE)"
+      skipped_phases+=("$title")
+      continue
+    fi
+
+    if [ "$TO_PHASE" -gt 0 ] && [ "$num" -gt "$TO_PHASE" ]; then
+      log "Pulando Phase $num: $title (depois de --to $TO_PHASE)"
       skipped_phases+=("$title")
       continue
     fi

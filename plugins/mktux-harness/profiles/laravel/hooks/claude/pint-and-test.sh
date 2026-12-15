@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-[[ "${RALPH_SESSION_MODE:-}" == "verify" || "${RALPH_SESSION_MODE:-}" == "judge" ]] && exit 0
+# Sessoes de leitura (gate 3, juiz) e da auditoria (analise e verificador): nada
+# de codigo do projeto a formatar nem suite a rodar.
+case "${RALPH_SESSION_MODE:-}" in verify|judge|audit|audit-verify) exit 0 ;; esac
 
 # hooks podem rodar com cwd fora do projeto — ancora tudo na raiz.
 # Fallback pela raiz do git, igual ao port do Codex: o script mora no plugin,
