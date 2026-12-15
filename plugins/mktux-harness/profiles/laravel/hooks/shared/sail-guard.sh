@@ -59,19 +59,57 @@ done
 # Separador dentro de aspas NAO separa. Um padrao de regex com alternancia, por
 # exemplo `grep -E "foo|artisan bar"`, e um comando so; quebrar no separador
 # inventava um segmento comecando por "artisan " e disparava falso positivo.
+# Corpo de heredoc e dado, nao comando: `cat > x.sh <<'EOF'` grava um script
+# (que pode rodar dentro de um container) e `git commit -m "$(cat <<'EOF'`
+# grava texto. Num run real, a trava barrou o script de diagnostico de um
+# sandbox e mandou usar o wrapper do ambiente de dev. Excecao: o corpo que um
+# shell le (`bash <<EOF`, `sh -s <<EOF`) roda no host e continua checado.
 SEGMENTS=$(printf '%s' "$CMD" | awk '
-  BEGIN { sq = 0; dq = 0 }
+  # primeira palavra do segmento, sem sudo nem VAR=valor, e um shell?
+  function reads_script(s,    w) {
+    sub(/^[ \t({]+/, "", s)
+    sub(/^sudo[ \t]+/, "", s)
+    while (match(s, /^[A-Za-z_][A-Za-z0-9_]*=[^ \t]*[ \t]+/)) s = substr(s, RLENGTH + 1)
+    w = s
+    sub(/[ \t].*$/, "", w)
+    sub(/^.*\//, "", w)
+    return (w ~ /^(ba|da|z|k|a)?sh$/)
+  }
+  BEGIN { sq = 0; dq = 0; hd = ""; nhd = "" }
+  hd != "" {
+    line = $0
+    if (hdt) sub(/^\t+/, "", line)
+    if (line == hd) hd = ""
+    next
+  }
   {
     if (NR > 1) { printf ";" }
-    n = length($0)
+    n = length($0); seg = ""
     for (i = 1; i <= n; i++) {
       c = substr($0, i, 1)
-      if (c == "\\" && dq && i < n) { printf "%s%s", c, substr($0, ++i, 1); continue }
-      if (c == "\047" && !dq) { sq = !sq; printf "%s", c; continue }
-      if (c == "\042" && !sq) { dq = !dq; printf "%s", c; continue }
-      if (!sq && !dq && (c == ";" || c == "\174" || c == "&")) { printf ";"; continue }
-      printf "%s", c
+      if (c == "\\" && dq && i < n) { c = c substr($0, ++i, 1); printf "%s", c; seg = seg c; continue }
+      if (c == "\047" && !dq) { sq = !sq; printf "%s", c; seg = seg c; continue }
+      if (c == "\042" && !sq) { dq = !dq; printf "%s", c; seg = seg c; continue }
+      if (!sq && !dq && (c == ";" || c == "\174" || c == "&")) { printf ";"; seg = ""; continue }
+      # inicio de heredoc: << (nao <<<), fora de aspas simples; dentro de aspas
+      # duplas so numa substituicao de comando ("$(cat <<EOF")
+      if (c == "<" && !sq && nhd == "" && substr($0, i, 2) == "<<" && substr($0, i + 2, 1) != "<" &&
+          (i == 1 || substr($0, i - 1, 1) != "<") && (!dq || index(seg, "$(") > 0)) {
+        j = i + 2; t = 0
+        if (substr($0, j, 1) == "-") { t = 1; j++ }
+        while (substr($0, j, 1) == " " || substr($0, j, 1) == "\t") j++
+        w = ""
+        while (j <= n) {
+          d = substr($0, j, 1)
+          if (d == " " || d == "\t" || d == ";" || d == "\174" || d == "&" || d == "<" || d == ">" || d == "(" || d == ")") break
+          w = w d; j++
+        }
+        gsub(/\\/, "", w); gsub("\047", "", w); gsub("\042", "", w)
+        if (w != "" && !reads_script(seg)) { nhd = w; nhdt = t }
+      }
+      printf "%s", c; seg = seg c
     }
+    if (nhd != "") { hd = nhd; hdt = nhdt; nhd = "" }
   }
 ')
 

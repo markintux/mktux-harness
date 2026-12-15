@@ -297,6 +297,7 @@ cd plugins/mktux-harness
 scripts/test-ralph.sh      # ralph: gates, cycles, limits, dashboard, profiles
 scripts/test-layout.sh     # manifests, profiles, skill references, hooks, mktux-profile, core guard
 scripts/test-check-surface.sh  # security inventory gate, one round per awk (gawk, mawk, busybox)
+scripts/test-check-sandbox.sh  # audit sandbox gate, with fake docker and curl, one round per awk
 ```
 
 ---
@@ -944,8 +945,8 @@ the same text (the security checklist) reads it from there.
 
 ### Adding a profile
 
-A profile is a `profiles/<name>/profile.sh` defining five functions (the contract
-is in `scripts/lib/profile.sh`):
+A profile is a `profiles/<name>/profile.sh` defining five functions, plus one
+optional (the contract is in `scripts/lib/profile.sh`):
 
 | Function | Answers |
 |---|---|
@@ -954,6 +955,7 @@ is in `scripts/lib/profile.sh`):
 | `profile_preflight <cmd>` | can the environment run `<cmd>`? `exit 1` with a message if not |
 | `profile_prompt_notes` | extra lines for ralph's implementation prompt |
 | `profile_hook <event>` | the script for `pre-bash`, `claude-post-edit` or `codex-stop`, if any |
+| `profile_dev_wrappers` (optional) | the stack's dev environment wrappers, which the audit sandbox must never call |
 
 Then, as the stack needs them: hook scripts under `profiles/<name>/hooks/`,
 subagent notes under `profiles/<name>/agents/`, and a `references/<name>.md`
@@ -1155,11 +1157,11 @@ hand-written content.
 ## Security audit
 
 A white-box audit of the whole application, in stages, each with a mechanical
-gate and a human checkpoint. This version ships stage 1, the map. The next
-stages — the isolated sandbox where proofs of concept run, the item-by-item
-audit by `ralph --audit`, and the root-cause triage with its fix plan — come in
-the next versions; `SURFACE.md` is already written in the format `ralph` will
-run.
+gate and a human checkpoint. This version ships stages 1 (the map) and 2 (the
+sandbox). The next stages — the item-by-item audit by `ralph --audit`, which
+runs the proofs of concept in the approved sandbox, and the root-cause triage
+with its fix plan — come in the next versions; `SURFACE.md` is already written
+in the format `ralph` will run.
 
 `/mktux:security` shows the state and calls the next step.
 
@@ -1201,6 +1203,46 @@ The stack profile says how to list the entries, where the global mechanisms
 live and how to audit dependencies (`skills/security-recon/references/<profile>.md`,
 for Laravel, Node.js and Python). A project without a profile is mapped with the
 generic vocabulary, from the code and `AGENTS.md`.
+
+### Stage 2 — `/mktux:security-sandbox`
+
+```
+/mktux:security-sandbox [optional context]
+```
+
+Builds the disposable copy of the application where the proofs of concept will
+run — on their own, with no human in the loop. That is why nothing here is
+taken on an agent's word. It writes, under `.spec/security/`:
+
+| Artifact | Content |
+|---|---|
+| `SANDBOX.md` | services, a fake for each external dependency, personas, reset strategy (measured), isolation and limits |
+| `sandbox/compose.yaml` | its own Docker Compose project (`<project>-secsandbox`): `internal` networks only, no published port, source mounted read-only entry by entry, never the real `.env` |
+| `sandbox/sandbox.sh` | the machine contract: `up`, `health`, `reset`, `fingerprint`, `exec`, `status`, `down` |
+| `sandbox/.env.sandbox` | fake configuration, with secrets generated for the sandbox |
+| `sandbox/personas.env` | synthetic credentials for every role in `ACCESS.md` — two actors per human role, to test "A acts on B's resource" |
+| `sandbox/selftest-mutate.sh` | one state change in proof-of-concept form, which the gate uses to prove the reset |
+
+- **Isolation proven, not promised.** `scripts/check-sandbox.sh` checks
+  `compose.yaml` and `sandbox.sh` without starting anything; with `--live` it
+  brings the sandbox up and proves that the runner reaches the application but
+  neither the internet nor the host's ports, that the fingerprint is
+  deterministic, that a mutation changes the state and `reset` restores it
+  (timed), and that `down` leaves nothing behind.
+- **Read before running.** The skill reads `sandbox.sh` and `compose.yaml` in
+  full before running anything on your machine.
+- **Dev environment untouched.** The sandbox never extends, starts or stops the
+  dev containers. The gate fails a `sandbox.sh` that names a dev environment
+  wrapper: the generic ones (`ddev`, `lando`, `docksal`) and those each profile
+  declares in `profile_dev_wrappers`.
+- **No secret reused.** The gate compares the sandbox's values with the real
+  `.env` without ever printing a value — only the key name.
+- **Human checkpoint (CP2).** You approve once. The approval is bound to a hash
+  of the files under `sandbox/`: any later change voids it.
+
+The stack profile says how the stack serves HTTP, runs migrations, seeders and
+workers, where it writes and which secrets it needs
+(`skills/security-sandbox/references/<profile>.md`). Requires Docker Compose.
 
 ### Access matrix in `/mktux:review-phases`
 
@@ -1255,9 +1297,11 @@ natural language — the skill of the same name loads.
 | `/mktux:ai-context [path] [+id] [-id] [--adopt]` | `ai-context` | generate/refresh `AGENTS.md` + `docs/agents/*.md` from the implemented code |
 | `/mktux:security` | `security` | security audit router: state of `.spec/security/` + advance one step |
 | `/mktux:security-recon [context]` | `security-recon` | stage 1: request map, entry inventory (`SURFACE.md`) and access matrix (`ACCESS.md`) |
+| `/mktux:security-sandbox [context]` | `security-sandbox` | stage 2: isolated Docker Compose sandbox, personas per role, static and live gate, approval (CP2) |
 
 Subagents (Claude Code): `test-runner`, `security-auditor`, `ai-context-inspector`,
-`ai-context-core`, `ai-context-docs`, `security-recon`, `security-surface`.
+`ai-context-core`, `ai-context-docs`, `security-recon`, `security-surface`,
+`security-sandbox`.
 
 ---
 
@@ -1317,10 +1361,11 @@ mktux-harness/
     │   ├── setup/
     │   ├── ai-context/               AGENTS tree from the implemented code
     │   ├── security/                   security audit router
-    │   └── security-recon/             stage 1 + references/{laravel,node,python}.md
+    │   ├── security-recon/             stage 1 + references/{laravel,node,python}.md
+    │   └── security-sandbox/           stage 2 + references/{laravel,node,python}.md
     ├── agents/                         Claude only: test-runner, security-auditor,
     │                                   ai-context-{inspector,core,docs},
-    │                                   security-{recon,surface}
+    │                                   security-{recon,surface,sandbox}
     ├── hooks/
     │   ├── hooks.json                  Claude  (${CLAUDE_PLUGIN_ROOT})
     │   ├── codex-hooks.json            Codex   (${PLUGIN_ROOT})
@@ -1341,6 +1386,8 @@ mktux-harness/
         ├── test-layout.sh              manifests, profiles, references, hooks, mktux-profile
         ├── check-surface.sh            security inventory gate (SURFACE + ACCESS x enumeration)
         ├── test-check-surface.sh       check-surface.sh suite, one round per awk
+        ├── check-sandbox.sh            sandbox gate (static, --live, --approve)
+        ├── test-check-sandbox.sh       check-sandbox.sh suite, fake docker and curl
         └── mktux-setup.sh              installs the PATH wrappers
 ```
 
@@ -1360,8 +1407,8 @@ Started from the
 timeouts, stack profiles, Codex support, the `ralph-watch` panel and the
 phase-writing rules were built and hardened in production runs on this harness.
 
-The security audit (`/mktux:security-recon` and its gates) was ported from the
-same project's audit pipeline, at commit
+The security audit (`/mktux:security-recon`, `/mktux:security-sandbox` and
+their gates) was ported from the same project's audit pipeline, at commit
 [`fa9c123`](https://github.com/beerandcodeteam/beer-and-code-harness/commit/fa9c123),
 and adapted to the stack-agnostic core: commands became skills, stack idioms
 moved to the profiles and the examples were rewritten.

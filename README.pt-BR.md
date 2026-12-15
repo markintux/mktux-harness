@@ -297,6 +297,7 @@ cd plugins/mktux-harness
 scripts/test-ralph.sh      # ralph: portões, ciclos, limites, painel, perfis
 scripts/test-layout.sh     # manifests, perfis, references das skills, hooks, mktux-profile, guarda do core
 scripts/test-check-surface.sh  # gate do inventário de segurança, uma rodada por awk (gawk, mawk, busybox)
+scripts/test-check-sandbox.sh  # gate do sandbox da auditoria, com docker e curl falsos, uma rodada por awk
 ```
 
 ---
@@ -939,8 +940,8 @@ precisa do mesmo texto (o checklist de segurança) lê de lá.
 
 ### Criando um perfil
 
-Um perfil é um `profiles/<nome>/profile.sh` que define cinco funções (o contrato
-está em `scripts/lib/profile.sh`):
+Um perfil é um `profiles/<nome>/profile.sh` que define cinco funções, mais uma
+opcional (o contrato está em `scripts/lib/profile.sh`):
 
 | Função | Responde |
 |---|---|
@@ -949,6 +950,7 @@ está em `scripts/lib/profile.sh`):
 | `profile_preflight <cmd>` | o ambiente consegue rodar `<cmd>`? `exit 1` com mensagem se não |
 | `profile_prompt_notes` | linhas extras para o prompt de implementação do ralph |
 | `profile_hook <evento>` | o script de `pre-bash`, `claude-post-edit` ou `codex-stop`, se houver |
+| `profile_dev_wrappers` (opcional) | os wrappers do ambiente de dev da stack, que o sandbox da auditoria nunca pode chamar |
 
 Depois, conforme a stack pedir: scripts de hook em `profiles/<nome>/hooks/`,
 notas de subagent em `profiles/<nome>/agents/`, e um `references/<nome>.md` ao
@@ -1155,10 +1157,11 @@ mão.
 ## Auditoria de segurança
 
 Auditoria de caixa-branca da aplicação inteira, em etapas com gate mecânico e
-checkpoint humano. Esta versão traz a etapa 1, o mapa. As etapas seguintes — o
-sandbox isolado onde as provas de conceito rodam, a auditoria item a item pelo
-`ralph --audit` e a triagem por causa raiz com o plano de correção — chegam nas
-próximas versões; o `SURFACE.md` já sai no formato que o `ralph` vai executar.
+checkpoint humano. Esta versão traz as etapas 1 (o mapa) e 2 (o sandbox). As
+etapas seguintes — a auditoria item a item pelo `ralph --audit`, que roda as
+provas de conceito no sandbox aprovado, e a triagem por causa raiz com o plano
+de correção — chegam nas próximas versões; o `SURFACE.md` já sai no formato que
+o `ralph` vai executar.
 
 O `/mktux:security` mostra o estado e chama o próximo passo.
 
@@ -1200,6 +1203,45 @@ O perfil de stack diz como listar as entradas, onde moram os mecanismos globais
 e como auditar as dependências (`skills/security-recon/references/<perfil>.md`,
 para Laravel, Node.js e Python). Projeto sem perfil é mapeado pelo vocabulário
 genérico, a partir do código e do `AGENTS.md`.
+
+### Etapa 2 — `/mktux:security-sandbox`
+
+```
+/mktux:security-sandbox [contexto opcional]
+```
+
+Monta a cópia descartável da aplicação onde as provas de conceito vão rodar —
+sozinhas, sem humano no loop. Por isso nada aqui é aceito pela palavra de um
+agent. Produz, em `.spec/security/`:
+
+| Artefato | Conteúdo |
+|---|---|
+| `SANDBOX.md` | serviços, fakes de cada dependência externa, personas, estratégia de reset (medida), isolamento e limites |
+| `sandbox/compose.yaml` | projeto Docker Compose próprio (`<projeto>-secsandbox`): só redes `internal`, nenhuma porta publicada, código-fonte montado só leitura entrada por entrada, nunca o `.env` real |
+| `sandbox/sandbox.sh` | o contrato de máquina: `up`, `health`, `reset`, `fingerprint`, `exec`, `status`, `down` |
+| `sandbox/.env.sandbox` | configuração falsa, com segredos gerados para o sandbox |
+| `sandbox/personas.env` | credenciais sintéticas para cada papel do `ACCESS.md` — dois atores por papel humano, para testar "A mexe no recurso de B" |
+| `sandbox/selftest-mutate.sh` | uma mudança de estado no formato de prova de conceito, que o gate usa para provar o reset |
+
+- **Isolamento provado, não prometido.** O `scripts/check-sandbox.sh` confere o
+  `compose.yaml` e o `sandbox.sh` sem subir nada; com `--live`, sobe o sandbox e
+  prova que o runner alcança a aplicação e não alcança a internet nem as portas
+  do host, que o fingerprint é determinístico, que uma mutação muda o estado e
+  o `reset` o restaura (cronometrado), e que o `down` não deixa nada para trás.
+- **Leitura antes de rodar.** A skill lê o `sandbox.sh` e o `compose.yaml`
+  inteiros antes de executar qualquer coisa na sua máquina.
+- **Ambiente de dev intocado.** O sandbox nunca estende, sobe ou para os
+  containers de dev. O gate reprova o `sandbox.sh` que cita um wrapper de
+  ambiente de dev: os genéricos (`ddev`, `lando`, `docksal`) e os que cada
+  perfil declara em `profile_dev_wrappers`.
+- **Segredo nunca reaproveitado.** O gate compara os valores do sandbox com os
+  do `.env` real sem nunca imprimir um valor — só o nome da chave.
+- **Checkpoint humano (CP2).** Você aprova uma vez. A aprovação fica presa a um
+  hash dos arquivos de `sandbox/`: qualquer mudança depois a invalida.
+
+O perfil de stack diz como o stack serve HTTP, roda migrations, seeders e
+workers, onde escreve e que segredos exige
+(`skills/security-sandbox/references/<perfil>.md`). Precisa de Docker Compose.
 
 ### Matriz de acesso no `/mktux:review-phases`
 
@@ -1255,9 +1297,11 @@ natural — a skill de mesmo nome carrega.
 | `/mktux:ai-context [caminho] [+id] [-id] [--adopt]` | `ai-context` | gera/atualiza `AGENTS.md` + `docs/agents/*.md` a partir do codigo implementado |
 | `/mktux:security` | `security` | roteador da auditoria de segurança: estado de `.spec/security/` + avança um passo |
 | `/mktux:security-recon [contexto]` | `security-recon` | etapa 1: mapa da requisição, inventário de entradas (`SURFACE.md`) e matriz de acesso (`ACCESS.md`) |
+| `/mktux:security-sandbox [contexto]` | `security-sandbox` | etapa 2: sandbox Docker Compose isolado, personas por papel, gate estático e live, aprovação (CP2) |
 
 Subagents (Claude Code): `test-runner`, `security-auditor`, `ai-context-inspector`,
-`ai-context-core`, `ai-context-docs`, `security-recon`, `security-surface`.
+`ai-context-core`, `ai-context-docs`, `security-recon`, `security-surface`,
+`security-sandbox`.
 
 ---
 
@@ -1317,10 +1361,11 @@ mktux-harness/
     │   ├── setup/
     │   ├── ai-context/               arvore AGENTS a partir do codigo
     │   ├── security/                   roteador da auditoria de segurança
-    │   └── security-recon/             etapa 1 + references/{laravel,node,python}.md
+    │   ├── security-recon/             etapa 1 + references/{laravel,node,python}.md
+    │   └── security-sandbox/           etapa 2 + references/{laravel,node,python}.md
     ├── agents/                         só Claude: test-runner, security-auditor,
     │                                   ai-context-{inspector,core,docs},
-    │                                   security-{recon,surface}
+    │                                   security-{recon,surface,sandbox}
     ├── hooks/
     │   ├── hooks.json                  Claude   (${CLAUDE_PLUGIN_ROOT})
     │   ├── codex-hooks.json            Codex    (${PLUGIN_ROOT})
@@ -1341,6 +1386,8 @@ mktux-harness/
         ├── test-layout.sh              manifests, perfis, references, hooks, mktux-profile
         ├── check-surface.sh            gate do inventário de segurança (SURFACE + ACCESS x enumeração)
         ├── test-check-surface.sh       suite do check-surface.sh, uma rodada por awk
+        ├── check-sandbox.sh            gate do sandbox (estático, --live, --approve)
+        ├── test-check-sandbox.sh       suite do check-sandbox.sh, docker e curl falsos
         └── mktux-setup.sh              instala os wrappers no PATH
 ```
 
@@ -1356,8 +1403,9 @@ Check-only, o timeout de sessão, os perfis de stack, o suporte ao Codex, o pain
 `ralph-watch` e as regras de escrita de fase foram construídos e endurecidos em
 runs de produção neste harness.
 
-A auditoria de segurança (`/mktux:security-recon` e os gates dela) foi portada do
-pipeline de auditoria do mesmo projeto, a partir do commit
+A auditoria de segurança (`/mktux:security-recon`, `/mktux:security-sandbox` e
+os gates delas) foi portada do pipeline de auditoria do mesmo projeto, a partir
+do commit
 [`fa9c123`](https://github.com/beerandcodeteam/beer-and-code-harness/commit/fa9c123),
 e adaptada ao core agnóstico: comandos viraram skills, os idiomas de stack foram
 para os perfis e os exemplos foram reescritos.
