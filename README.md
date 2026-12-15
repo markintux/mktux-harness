@@ -26,6 +26,7 @@ and Python; Go and Rust projects run on the generic path. See
 - [Hooks and telemetry](#hooks-and-telemetry)
 - [Stack profiles](#stack-profiles)
 - [Long-term memory](#long-term-memory)
+- [Security audit](#security-audit)
 - [What your project needs](#what-your-project-needs)
 - [Command reference](#command-reference)
 - [Troubleshooting](#troubleshooting)
@@ -295,6 +296,7 @@ The harness's own suites run offline, with mock engines and no tokens spent:
 cd plugins/mktux-harness
 scripts/test-ralph.sh      # ralph: gates, cycles, limits, dashboard, profiles
 scripts/test-layout.sh     # manifests, profiles, skill references, hooks, mktux-profile, core guard
+scripts/test-check-surface.sh  # security inventory gate, one round per awk (gawk, mawk, busybox)
 ```
 
 ---
@@ -1150,6 +1152,65 @@ hand-written content.
 
 ---
 
+## Security audit
+
+A white-box audit of the whole application, in stages, each with a mechanical
+gate and a human checkpoint. This version ships stage 1, the map. The next
+stages — the isolated sandbox where proofs of concept run, the item-by-item
+audit by `ralph --audit`, and the root-cause triage with its fix plan — come in
+the next versions; `SURFACE.md` is already written in the format `ralph` will
+run.
+
+`/mktux:security` shows the state and calls the next step.
+
+### Stage 1 — `/mktux:security-recon`
+
+```
+/mktux:security-recon [optional context]
+```
+
+Maps the application before any auditing — it never looks for vulnerabilities.
+It writes, under `.spec/security/` (kept out of git via `.git/info/exclude`):
+
+| Artifact | Content |
+|---|---|
+| `LIFECYCLE.md` | where requests enter and every path they can take: entrypoints, pipeline stages in execution order, trust boundaries, roles, global mechanisms (mapped to the OWASP Top 10:2025) |
+| `enumerate.sh` | read-only script that lists every entry point, one per line, in `.enum/<kind>.txt` |
+| `deps-audit.sh` | read-only dependency audit of the lockfiles (each ecosystem's own tool; `osv-scanner` as fallback) into `audit/deps/` |
+| `SURFACE.md` | the inventory, in `ralph`'s dialect — one `## Phase` per audit item: `[G]` global mechanisms, `[A]` access groups (routes, GraphQL operations, component actions, jobs, consumers, scheduled tasks, console commands), `[F]` multi-step flows |
+| `ACCESS.md` | role × entry matrix — the authorization answer key that tells a defect from a rule |
+
+- **Inventory, not analysis.** Each entry records facts only: handler, guards,
+  input names, tags.
+- **Completeness is mechanical.** The skill runs `enumerate.sh` and
+  `scripts/check-surface.sh` compares its output with the inventory line by
+  line; every mismatch must be justified in the file itself.
+- **Tier is computed, never judged.** It comes from each entry's tags
+  (`critical` → `low`). Phases run in that order: an interrupted audit has
+  already covered the riskiest items.
+- **Human checkpoint (CP1).** You confirm roles and entry kinds and answer only
+  the authorization questions the code cannot answer: a cell inferred from the
+  *absence* of a check never becomes the rule. An unanswered cell stays `?`.
+- **Dependencies are audited, not remembered.** `deps-audit.sh` checks the
+  lockfiles against the advisory databases; a fixed inventory item decides,
+  advisory by advisory, whether the vulnerable code is reachable in the app.
+- **Local working copy only.** Never touches a deployed environment; never
+  reads `.env`.
+
+The stack profile says how to list the entries, where the global mechanisms
+live and how to audit dependencies (`skills/security-recon/references/<profile>.md`,
+for Laravel, Node.js and Python). A project without a profile is mapped with the
+generic vocabulary, from the code and `AGENTS.md`.
+
+### Access matrix in `/mktux:review-phases`
+
+With `.spec/security/ACCESS.md` in the project, the `security-auditor` that
+reviews each phase judges authorization against the matrix: code that grants
+more than the cell says is a finding, citing the entry ID, the role and the
+cell; a `?` cell is reported as *no answer key*.
+
+---
+
 ## What your project needs
 
 **Required**
@@ -1192,9 +1253,11 @@ natural language — the skill of the same name loads.
 | `/mktux:review-phases N` | `review-phases` | review the phase N commit |
 | `/mktux:setup` | `setup` | install `ralph` on PATH, prepare the project |
 | `/mktux:ai-context [path] [+id] [-id] [--adopt]` | `ai-context` | generate/refresh `AGENTS.md` + `docs/agents/*.md` from the implemented code |
+| `/mktux:security` | `security` | security audit router: state of `.spec/security/` + advance one step |
+| `/mktux:security-recon [context]` | `security-recon` | stage 1: request map, entry inventory (`SURFACE.md`) and access matrix (`ACCESS.md`) |
 
 Subagents (Claude Code): `test-runner`, `security-auditor`, `ai-context-inspector`,
-`ai-context-core`, `ai-context-docs`.
+`ai-context-core`, `ai-context-docs`, `security-recon`, `security-surface`.
 
 ---
 
@@ -1252,9 +1315,12 @@ mktux-harness/
     │   ├── ralph/                      operation and troubleshooting
     │   ├── review-phases/              references/laravel.md: security audit
     │   ├── setup/
-    │   └── ai-context/               AGENTS tree from the implemented code
+    │   ├── ai-context/               AGENTS tree from the implemented code
+    │   ├── security/                   security audit router
+    │   └── security-recon/             stage 1 + references/{laravel,node,python}.md
     ├── agents/                         Claude only: test-runner, security-auditor,
-    │                                   ai-context-{inspector,core,docs}
+    │                                   ai-context-{inspector,core,docs},
+    │                                   security-{recon,surface}
     ├── hooks/
     │   ├── hooks.json                  Claude  (${CLAUDE_PLUGIN_ROOT})
     │   ├── codex-hooks.json            Codex   (${PLUGIN_ROOT})
@@ -1273,6 +1339,8 @@ mktux-harness/
         ├── ralph-watch.sh              live panel, read-only
         ├── test-ralph.sh               ralph's own test suite
         ├── test-layout.sh              manifests, profiles, references, hooks, mktux-profile
+        ├── check-surface.sh            security inventory gate (SURFACE + ACCESS x enumeration)
+        ├── test-check-surface.sh       check-surface.sh suite, one round per awk
         └── mktux-setup.sh              installs the PATH wrappers
 ```
 
@@ -1291,5 +1359,11 @@ Started from the
 `NOT-CODE` verdict and `RALPH-CONTEST` judging, Check-only phases, session
 timeouts, stack profiles, Codex support, the `ralph-watch` panel and the
 phase-writing rules were built and hardened in production runs on this harness.
+
+The security audit (`/mktux:security-recon` and its gates) was ported from the
+same project's audit pipeline, at commit
+[`fa9c123`](https://github.com/beerandcodeteam/beer-and-code-harness/commit/fa9c123),
+and adapted to the stack-agnostic core: commands became skills, stack idioms
+moved to the profiles and the examples were rewritten.
 
 License: [MIT](LICENSE).

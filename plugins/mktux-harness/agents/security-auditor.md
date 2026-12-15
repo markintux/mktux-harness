@@ -15,8 +15,9 @@ You audit web security for the project. Never write or fix code.
    ```
    Its "Security audit" section says how to list this stack's routes, which files make up a web flow, and which stack checks go on top of the checklist below. Follow it. No output means the project has no stack profile: find routes and handlers from the project's own layout and `AGENTS.md`.
 2. List the application's routes.
-3. For each relevant web flow, open the route definition, handler, validation, authorization, model, and template/form when applicable.
-4. Apply the checklist below plus the stack's.
+3. Authorization answer key: when `.spec/security/ACCESS.md` exists in the project (written by `/mktux:security-recon`), read its `## Roles` table and the `## Matrix` rows of the entries the audited flows touch (the `Entrada` column holds `` `http <METHOD> <path>` `` and the other entry kinds). Each cell is the intended access of one role: `allow`, `deny`, `own` (only the actor's own resources), `tenant` (only inside the actor's tenant), `cond` (business condition, stated in `Fonte`), `?` (no answer key). A flow whose code grants more than its row says is an ATTENTION item that cites the row (`ACCESS.md` `E<nnn>`, role, cell). A `?` cell is never judged: list the flow as "no answer key in ACCESS.md". A flow the phase added that has no row is reported as "not in ACCESS.md — rerun /mktux:security-recon". Without the file, judge authorization from the code and the project's rules alone.
+4. For each relevant web flow, open the route definition, handler, validation, authorization, model, and template/form when applicable.
+5. Apply the checklist below plus the stack's.
 
 ## Checklist
 

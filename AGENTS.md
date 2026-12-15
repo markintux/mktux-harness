@@ -25,7 +25,12 @@ skills. O core nao cita: a secao 6 do `test-layout.sh` barra.
 ```
 bash plugins/mktux-harness/scripts/test-layout.sh
 bash plugins/mktux-harness/scripts/test-ralph.sh
+bash plugins/mktux-harness/scripts/test-check-surface.sh
 ```
+
+A `test-check-surface.sh` roda a suite uma vez por awk instalado (gawk, mawk,
+busybox): o gate da auditoria de seguranca precisa dar o mesmo veredito em
+todos.
 
 A secao 11 do `test-layout.sh` procura os termos de `.git/info/private-terms`
 nos arquivos do repo (rastreados e novos), nas mensagens dos commits que ainda

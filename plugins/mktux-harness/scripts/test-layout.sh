@@ -462,7 +462,7 @@ while IFS= read -r skill; do
   done <<< "$refs"
 done < <(find "$PLUGIN/skills" -name SKILL.md | sort)
 
-for skill in ai-context plan-database-schema plan-project-phases review-phases; do
+for skill in ai-context plan-database-schema plan-project-phases review-phases security-recon; do
   assert_contains "$PLUGIN/skills/$skill/SKILL.md" \
     '**nao leia nenhum' \
     "$skill: sem marcador nao abre reference de perfil"
@@ -903,6 +903,48 @@ else
     fi
   fi
 fi
+
+# ---------------------------------------------------------------------------
+# 12. Auditoria de seguranca: skills, agents e gates no mesmo contrato
+# ---------------------------------------------------------------------------
+header "12. auditoria de seguranca"
+# Skill que cita <plugin>/scripts/x.sh ou mktux:<nome> segue um caminho que
+# precisa existir: script renomeado ou agent apagado so aparecem no meio de uma
+# auditoria, depois de o dev ja ter respondido o CP1.
+while IFS= read -r skill; do
+  sname=$(basename "$(dirname "$skill")")
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    if [ -f "$PLUGIN/$p" ]; then ok "$sname -> $p"; else bad "$sname -> $p (nao existe)"; fi
+  done < <(grep -oE '<plugin>/[A-Za-z0-9._/-]+\.(sh|py|md)' "$skill" | sed 's#^<plugin>/##' | sort -u)
+  while IFS= read -r n; do
+    [ -n "$n" ] || continue
+    if [ -f "$PLUGIN/skills/$n/SKILL.md" ] || [ -f "$PLUGIN/agents/$n.md" ]; then
+      ok "$sname -> mktux:$n"
+    else
+      bad "$sname -> mktux:$n (nem skill nem agent)"
+    fi
+  done < <(grep -oE 'mktux:[a-z0-9-]+' "$skill" | sed 's/^mktux://' | sort -u)
+done < <(find "$PLUGIN/skills" -name SKILL.md | LC_ALL=C sort)
+
+# Vocabulario de tags: o gate recalcula o tier a partir dele, o agent escreve as
+# tags. Tag nova num lado so = inventario que o gate reprova sem o agent saber
+# por que (ou tag que o agent nunca usa).
+gate_tags=$(sed -n 's/.*n = split("\(unauth[a-z -]*\)", v, " ").*/\1/p' "$PLUGIN/scripts/check-surface.sh" | tr ' ' '\n' | grep -v '^$' | LC_ALL=C sort)
+agent_tags=$(awk '/^### Tags/{f=1; next} f && /^### /{exit} f && /^\| `[a-z-]+` \|/{print}' "$PLUGIN/agents/security-surface.md" \
+  | sed -E 's/^\| `([a-z-]+)`.*/\1/' | LC_ALL=C sort)
+if [ -n "$gate_tags" ] && [ "$gate_tags" = "$agent_tags" ]; then
+  ok "tags: check-surface.sh e security-surface.md com o mesmo vocabulario ($(wc -l <<< "$gate_tags" | tr -d ' '))"
+else
+  bad "tags: vocabulario do check-surface.sh difere da tabela do security-surface.md"
+  diff <(printf '%s\n' "$gate_tags") <(printf '%s\n' "$agent_tags") | sed 's/^/         /'
+fi
+
+# Item de advisories: o gate, o agent que o escreve e a skill que o ralph vai
+# ler reconhecem o item pelo mesmo caminho entre crases.
+deps_mark=$(sed -n 's/^  DEPS_MARK = "\(.*\)"$/\1/p' "$PLUGIN/scripts/check-surface.sh")
+assert_eq ".spec/security/audit/deps/" "$deps_mark" "check-surface.sh: marca do item de advisories"
+assert_contains "$PLUGIN/agents/security-surface.md" "em \`$deps_mark\`" "security-surface.md: texto fixo do item de advisories usa a mesma marca"
 
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 if [ "$FAIL" -eq 0 ]; then
