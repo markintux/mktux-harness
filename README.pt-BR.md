@@ -13,6 +13,14 @@ Um núcleo agnóstico de stack, com perfis para Laravel (Sail), Node.js e Python
 projetos Go e Rust rodam pelo caminho genérico. Veja
 [Perfis de stack](#perfis-de-stack).
 
+Traz também uma **auditoria de segurança** de caixa-branca, construída sobre os
+mesmos princípios. Ela mapeia todo ponto de entrada e confere o mapa contra uma
+enumeração independente, audita item a item em sessões frias e reproduz os
+achados com provas de conceito rodadas num sandbox Docker isolado. Um verificador
+independente julga cada veredito, você decide o que corrigir, e o `ralph`
+aplica as correções, com o teste de regressão primeiro. Veja
+[Auditoria de segurança](#auditoria-de-segurança).
+
 ---
 
 ## Índice
@@ -679,7 +687,7 @@ Para mudar a raiz `docs/features/`, defina `MKTUX_SPEC_DIR`.
 
 | Flag | Efeito |
 |---|---|
-| `--engine codex\|claude` | engine (default: `codex`; no `--audit`, `claude`) |
+| `--engine codex\|claude` | engine (default: `codex`; no `--audit` e no `FIXES.md` da triagem de segurança, `claude`) |
 | `--model <nome>` | modelo da engine |
 | `--effort <nível>` | codex: `low`..`ultra` · claude: `low`..`max` |
 | `--from N` | começa na fase N |
@@ -739,8 +747,8 @@ que o ralph vai resolver num projeto sem rodar nada:
 |---|---|
 | `RALPH_TEST_CMD` | comando do portão 2 |
 | `RALPH_VERIFY` | `always` (default) / `auto` / `off` |
-| `RALPH_VERIFY_MODEL` | modelo das sessões auxiliares |
-| `RALPH_VERIFY_EFFORT` | esforço dessas sessões |
+| `RALPH_VERIFY_MODEL` | modelo das sessões auxiliares (default: `haiku` no Claude, `gpt-6-luna` no Codex; no `--audit` e no `FIXES.md` da triagem de segurança, `sonnet` no Claude) |
+| `RALPH_VERIFY_EFFORT` | esforço dessas sessões (default no Codex: `low`; no `--audit` e no `FIXES.md` da triagem, `medium`. No Claude, o default do modelo) |
 | `RALPH_MAX_CYCLES` | ciclos de correção por fase |
 | `RALPH_SESSION_TIMEOUT` | segundos que uma sessão de engine pode durar antes de o ralph encerrá-la, com tudo o que ela abriu (default `3600`, `0` desliga). A sessão encerrada reprova no portão 0 com a causa |
 | `RALPH_MAX_LIMIT_WAITS` | esperas consecutivas por limite, por fase |
@@ -1164,13 +1172,94 @@ mão.
 
 ## Auditoria de segurança
 
-Auditoria de caixa-branca da aplicação inteira, em etapas com gate mecânico e
-checkpoint humano: 1 (o mapa), 2 (o sandbox), 3 (a auditoria item a item pelo
-`ralph --audit`, que roda as provas de conceito no sandbox aprovado) e 4 (a
-triagem por causa raiz, a sua decisão sobre cada achado e o plano de correção
-que o `ralph` aplica).
+Uma auditoria de segurança de caixa-branca da aplicação inteira, em quatro
+etapas. Cada etapa termina num gate mecânico, e toda decisão que pede
+julgamento vai para você num checkpoint humano. O pipeline segue uma regra:
+**nada é aceito pela palavra de um agent.**
 
-O `/mktux:security` mostra o estado e chama o próximo passo.
+- **O mapa é conferido, não confiado.** Um script que não depende do agent
+  lista todo ponto de entrada da aplicação, e um gate compara essa lista com o
+  inventário linha a linha. Rota que ficou de fora reprova o gate.
+- **Achado é reproduzido, não só afirmado.** Para cada achado, a análise
+  escreve uma prova de conceito (PoC). Quem roda o PoC é o `ralph`, não o
+  agent, numa cópia isolada e descartável da aplicação. Exit 0 quer dizer que o
+  ataque funcionou.
+- **Uma segunda sessão confere a primeira.** Um verificador independente e
+  read-only julga cada check, inclusive os que a análise deu como limpos.
+- **Quem decide é você.** Que papel pode fazer o quê, se o sandbox é seguro
+  para rodar e o que fazer com cada achado são decisões suas, em três
+  checkpoints (CP1–CP3). Nenhum agent responde por você.
+- **A correção também é provada.** Toda correção começa por um teste de
+  regressão que repete o ataque. O achado só fecha quando a auditoria seguinte
+  não consegue mais reproduzi-lo.
+
+Trabalha só na sua cópia local: nunca toca um ambiente implantado e nunca lê o
+`.env`. Tudo o que ela escreve vai para `.spec/security/`, que fica fora do git
+via `.git/info/exclude`, porque essa pasta guarda o mapa da sua superfície de
+ataque e exploits que funcionam.
+
+### Visão geral
+
+```
+  /mktux:security                       roteador: mostra o estado, avança UM passo
+        │
+        ├──▶ 1. /mktux:security-recon      o mapa: LIFECYCLE.md, SURFACE.md, ACCESS.md
+        │                                  gate check-surface.sh · CP1: papéis e regras de acesso
+        ├──▶ 2. /mktux:security-sandbox    cópia Docker isolada da app, personas por papel
+        │                                  gate check-sandbox.sh --live · CP2: sua aprovação
+        ├──▶ 3. ralph --audit              terminal, sem ninguém olhando: um item por sessão fria
+        │                                  análise → PoCs no sandbox → verificador
+        └──▶ 4. /mktux:security-triage     REPORT.md por causa raiz · CP3: uma decisão por achado
+                                           FIXES.md: uma fase do ralph por causa raiz a corrigir
+        │
+        ▼
+  ralph .spec/security/FIXES.md          teste de regressão primeiro, depois a correção; um commit por fase
+  ralph --audit                          re-audita só o que as correções mudaram
+  /mktux:security-triage                 os achados corrigidos voltam como resolvidos
+```
+
+| Etapa | Roda em | Escreve (em `.spec/security/`) | Gate mecânico | Checkpoint humano |
+|---|---|---|---|---|
+| 1 — mapa | uma sessão | `LIFECYCLE.md`, `SURFACE.md`, `ACCESS.md`, `enumerate.sh`, `deps-audit.sh` | `check-surface.sh` | CP1: papéis, tipos de entrada, as perguntas de autorização que o código não responde |
+| 2 — sandbox | uma sessão, com Docker Compose | `SANDBOX.md`, `sandbox/` | `check-sandbox.sh`, estático e `--live` | CP2: você aprova o sandbox |
+| 3 — auditoria | o terminal, sem ninguém olhando | `audit/` | os portões do `ralph --audit` | nenhum: roda sozinha |
+| 4 — triagem | uma sessão | `REPORT.md`, `DECISIONS.tsv`, `FIXES.md`, `triage/` | `check-triage.sh` | CP3: uma decisão por achado |
+
+O `/mktux:security` mostra o estado de cada artefato e chama o próximo passo.
+
+### Começo rápido
+
+Numa sessão do Claude Code (no Codex, peça em linguagem natural; a skill de
+mesmo nome carrega):
+
+```
+/mktux:security                  # onde estou, qual o próximo passo
+/mktux:security-recon            # etapa 1, termina no CP1
+/mktux:security-sandbox          # etapa 2, termina no CP2
+```
+
+No terminal:
+
+```bash
+ralph --audit --to 3             # etapa 3: os três itens de maior risco primeiro, para conferir o setup
+ralph --audit --dashboard        # depois o SURFACE.md inteiro; reaproveita o que já auditou
+```
+
+De volta ao Claude Code:
+
+```
+/mktux:security-triage           # etapa 4, termina no CP3 e escreve o FIXES.md
+```
+
+E o ciclo que fecha os achados, no terminal:
+
+```bash
+ralph .spec/security/FIXES.md --dashboard   # aplica as correções, um commit por fase
+ralph --audit --dashboard                   # re-auditoria incremental: só o que mudou
+```
+
+Depois, `/mktux:security-triage` mais uma vez: os achados que as correções
+fecharam voltam como resolvidos.
 
 ### Etapa 1 — `/mktux:security-recon`
 
@@ -1178,33 +1267,59 @@ O `/mktux:security` mostra o estado e chama o próximo passo.
 /mktux:security-recon [contexto opcional]
 ```
 
-Mapeia a aplicação antes de qualquer auditoria — nunca procura vulnerabilidade.
-Produz, em `.spec/security/` (fora do git via `.git/info/exclude`):
+Mapeia a aplicação antes de qualquer auditoria. Esta etapa nunca procura
+vulnerabilidade: só registra por onde a requisição entra e o que a protege.
+Produz:
 
 | Artefato | Conteúdo |
 |---|---|
 | `LIFECYCLE.md` | por onde a requisição entra e todo caminho que ela pode seguir: entrypoints, estágios do pipeline em ordem de execução, fronteiras de confiança, papéis, mecanismos globais (mapeados para o OWASP Top 10:2025) |
 | `enumerate.sh` | script read-only que lista todo ponto de entrada, um por linha, em `.enum/<kind>.txt` |
 | `deps-audit.sh` | auditoria read-only das dependências pelos lockfiles (a ferramenta de cada ecossistema; `osv-scanner` como fallback) em `audit/deps/` |
-| `SURFACE.md` | o inventário no dialeto do `ralph` — uma `## Phase` por item de auditoria: `[G]` mecanismos globais, `[A]` grupos de acesso (rotas, operações GraphQL, ações de componente, jobs, consumers, tarefas agendadas, comandos de console), `[F]` fluxos de várias etapas |
-| `ACCESS.md` | matriz papel × entrada — o gabarito de autorização que separa defeito de regra |
+| `SURFACE.md` | o inventário no dialeto do `ralph`: uma `## Phase` por item de auditoria. `[G]` mecanismos globais, `[A]` grupos de acesso (rotas, operações GraphQL, ações de componente, jobs, consumers, tarefas agendadas, comandos de console), `[F]` fluxos de várias etapas |
+| `ACCESS.md` | a matriz papel × entrada: o gabarito de autorização que separa defeito de regra |
+
+Uma fase `[A]` do `SURFACE.md` registra só fatos. Os rótulos ficam em
+português porque o gate os lê:
+
+```markdown
+## Phase 4: [A] Orders — order handler (tier: high)
+
+Handler: `src/orders/handler.ext`
+- [ ] E012 — `http GET /orders/{order}` → `show` (`src/orders/handler.ext:42`)
+      Guarda: `auth` · authz: `OrderPolicy.view` (`src/orders/policy.ext:18`)
+      Entrada: path `order` · query `include`
+      Tags: takes-id, pii
+```
+
+E a linha dela no `ACCESS.md`, uma coluna por papel:
+
+```markdown
+| ID | Entrada | guest | member | admin | Fonte | Confiança |
+|---|---|---|---|---|---|---|
+| E012 | `http GET /orders/{order}` | deny | own | allow | `src/orders/policy.ext:18` | medium |
+```
+
+Uma célula é `allow`, `deny`, `own` (só os registros do próprio ator),
+`tenant` (só dentro do tenant do ator), `cond` (condição de negócio, descrita em
+`Fonte`) ou `?` (ainda sem gabarito).
 
 - **Inventário, não análise.** Cada entrada registra só fatos: handler,
   guardas, nomes dos inputs, tags.
-- **Completude mecânica.** A skill roda o `enumerate.sh` e o
-  `scripts/check-surface.sh` compara a saída com o inventário linha a linha;
-  toda divergência precisa estar justificada no próprio arquivo.
+- **Completude mecânica.** A skill roda o `enumerate.sh`, e o
+  `scripts/check-surface.sh` compara a saída com o inventário linha a linha.
+  Toda divergência precisa estar justificada no próprio arquivo.
 - **Tier computado, nunca julgado.** Vem das tags de cada entrada (`critical` →
-  `low`). As fases seguem essa ordem: uma auditoria interrompida já cobriu os
+  `low`), e as fases seguem essa ordem. Uma auditoria interrompida já cobriu os
   itens de maior risco.
-- **Checkpoint humano (CP1).** Você confirma papéis e tipos de entrada e
-  responde só as perguntas de autorização que o código não responde: célula
-  inferida da *ausência* de checagem nunca vira regra. Célula sem resposta fica
-  `?`.
+- **Checkpoint humano (CP1).** Você confirma os papéis e os tipos de entrada e
+  responde só as perguntas de autorização que o código não responde. Célula
+  inferida da *ausência* de checagem nunca vira regra: código sem a checagem
+  não diz se ela deveria existir. Célula sem resposta fica `?`.
 - **Dependência auditada, não lembrada.** O `deps-audit.sh` confere os
-  lockfiles contra as bases de advisories; um item fixo do inventário decide,
-  advisory por advisory, se o código vulnerável é alcançável na aplicação.
-- **Só a cópia local.** Nunca toca ambiente implantado; nunca lê `.env`.
+  lockfiles contra as bases de advisories. Depois, um item fixo do inventário
+  decide, advisory por advisory, se o código vulnerável é alcançável na
+  aplicação.
 
 O perfil de stack diz como listar as entradas, onde moram os mecanismos globais
 e como auditar as dependências (`skills/security-recon/references/<perfil>.md`,
@@ -1217,24 +1332,64 @@ genérico, a partir do código e do `AGENTS.md`.
 /mktux:security-sandbox [contexto opcional]
 ```
 
-Monta a cópia descartável da aplicação onde as provas de conceito vão rodar —
-sozinhas, sem humano no loop. Por isso nada aqui é aceito pela palavra de um
-agent. Produz, em `.spec/security/`:
+Monta a cópia descartável da aplicação onde as provas de conceito rodam,
+sozinhas, sem ninguém olhando. Por isso nada aqui é aceito pela palavra de um
+agent: o sandbox passa por um gate, sobe, é sondado, e só então vai para a sua
+aprovação.
+
+**Por que não o ambiente de dev.** Atacar o seu ambiente de dev seria perigoso e
+enganoso ao mesmo tempo:
+
+- o banco de dev tem os seus dados, e um PoC pode apagar ou reescrever
+  registros;
+- o dev roda com debug ligado, então o PoC veria stack traces que um atacante
+  nunca vê. O sandbox roda a aplicação **como a produção roda**: modo produção,
+  debug desligado;
+- o dev fala com serviços reais: um PoC poderia mandar e-mail de verdade ou
+  sair para a internet;
+- o dev não tem como voltar o estado entre um ataque e outro.
+
+**Do que um sandbox é feito.** Um projeto Docker Compose próprio
+(`<projeto>-secsandbox`), desenhado para a aplicação em questão:
+
+| Serviço | Papel |
+|---|---|
+| `app` | a aplicação, construída a partir do runtime e dos manifestos de dependência do projeto. Código-fonte montado só leitura, entrada por entrada; nunca o `.env` real |
+| banco, cache, fila | os engines que a aplicação usa, nas versões do dev, populados pelos seeders do próprio projeto mais as personas |
+| `runner` | onde os PoCs rodam: `sh`, `curl` e o que um PoC precisar (ex.: `jq`). Nunca monta o código-fonte nem recebe a configuração da app, então ataca só por HTTP, como alguém de fora |
+| um fake por dependência externa | uma caixa de e-mail falsa, um emulador de object storage, um stub HTTP que responde no lugar de uma API de terceiro (e registra toda requisição de saída, que é como um SSRF aparece) ou um driver null/log |
+| worker | só quando a superfície tem jobs ou consumers |
+
+Produz:
 
 | Artefato | Conteúdo |
 |---|---|
-| `SANDBOX.md` | serviços, fakes de cada dependência externa, personas, estratégia de reset (medida), isolamento e limites |
-| `sandbox/compose.yaml` | projeto Docker Compose próprio (`<projeto>-secsandbox`): só redes `internal`, nenhuma porta publicada, código-fonte montado só leitura entrada por entrada, nunca o `.env` real |
-| `sandbox/sandbox.sh` | o contrato de máquina: `up`, `health`, `reset`, `fingerprint`, `exec`, `status`, `down` |
+| `SANDBOX.md` | serviços, o fake de cada dependência externa, personas, estratégia de reset (medida), isolamento e limites (o que o sandbox **não** reproduz da produção) |
+| `sandbox/compose.yaml` | o projeto Compose: só redes `internal`, nenhuma porta publicada, nenhuma rota para o host nem para a internet em tempo de execução |
+| `sandbox/sandbox.sh` | o contrato de máquina (tabela abaixo) |
 | `sandbox/.env.sandbox` | configuração falsa, com segredos gerados para o sandbox |
-| `sandbox/personas.env` | credenciais sintéticas para cada papel do `ACCESS.md` — dois atores por papel humano, para testar "A mexe no recurso de B" |
-| `sandbox/selftest-mutate.sh` | uma mudança de estado no formato de prova de conceito, que o gate usa para provar o reset |
+| `sandbox/personas.env` | credenciais sintéticas para cada papel do `ACCESS.md`: dois atores por papel humano, para testar "A mexe no recurso de B" |
+| `sandbox/selftest-mutate.sh` | uma mudança de estado no formato de PoC, que o gate usa para provar o reset |
+
+O `sandbox.sh` é o único jeito de o `ralph` e o gate mexerem no sandbox:
+
+| Comando | O que faz |
+|---|---|
+| `up` | build, start, migrations, seeders e personas, e tira o snapshot pristino |
+| `health` | exit 0 quando a aplicação responde dentro da rede do sandbox, sondada a partir do `runner` |
+| `reset` | restaura o snapshot: banco, storage gravável, caixas e logs dos fakes |
+| `fingerprint` | uma linha: um hash do estado que importa, para provar que o reset devolveu tudo |
+| `exec [--in runner\|app] <script>` | roda um script do host dentro de um container (default `runner`) |
+| `status` | `running` ou `stopped` |
+| `down` | remove containers, redes e volumes; as imagens ficam |
 
 - **Isolamento provado, não prometido.** O `scripts/check-sandbox.sh` confere o
-  `compose.yaml` e o `sandbox.sh` sem subir nada; com `--live`, sobe o sandbox e
-  prova que o runner alcança a aplicação e não alcança a internet nem as portas
-  do host, que o fingerprint é determinístico, que uma mutação muda o estado e
-  o `reset` o restaura (cronometrado), e que o `down` não deixa nada para trás.
+  `compose.yaml` e o `sandbox.sh` sem subir nada. Com `--live`, sobe o sandbox
+  e prova que:
+  - o runner alcança a aplicação, mas não a internet nem as portas do host;
+  - o fingerprint é determinístico;
+  - uma mutação muda o estado e o `reset` o restaura (cronometrado);
+  - o `down` não deixa nada para trás.
 - **Leitura antes de rodar.** A skill lê o `sandbox.sh` e o `compose.yaml`
   inteiros antes de executar qualquer coisa na sua máquina.
 - **Ambiente de dev intocado.** O sandbox nunca estende, sobe ou para os
@@ -1242,9 +1397,23 @@ agent. Produz, em `.spec/security/`:
   ambiente de dev: os genéricos (`ddev`, `lando`, `docksal`) e os que cada
   perfil declara em `profile_dev_wrappers`.
 - **Segredo nunca reaproveitado.** O gate compara os valores do sandbox com os
-  do `.env` real sem nunca imprimir um valor — só o nome da chave.
+  do `.env` real sem nunca imprimir um valor, só o nome da chave.
 - **Checkpoint humano (CP2).** Você aprova uma vez. A aprovação fica presa a um
-  hash dos arquivos de `sandbox/`: qualquer mudança depois a invalida.
+  hash dos arquivos de `sandbox/`: qualquer mudança depois a invalida, e o
+  `ralph --audit` se recusa a rodar até você aprovar de novo.
+
+**No dia a dia.** Você nunca sobe o sandbox na mão: o `ralph --audit` roda o
+`up` quando o encontra desligado. Num run real, o reset levou 1,5 s, o primeiro
+build cerca de 2 minutos e um `up` com as imagens em cache cerca de 30 s. Para
+liberar a máquina entre uma auditoria e outra:
+
+```bash
+bash .spec/security/sandbox/sandbox.sh down   # containers, redes, volumes; mantém as imagens
+```
+
+A aprovação sobrevive ao `down`, porque o estado de execução não entra no hash.
+Já uma correção que muda dependências (lockfile) ou migrations deixa o sandbox
+desatualizado: refaça-o com `/mktux:security-sandbox` antes da re-auditoria.
 
 O perfil de stack diz como o stack serve HTTP, roda migrations, seeders e
 workers, onde escreve e que segredos exige
@@ -1254,47 +1423,65 @@ workers, onde escreve e que segredos exige
 
 ```bash
 ralph --audit --dashboard            # o SURFACE.md inteiro
-ralph --audit --to 3                 # um pedaço, para conferir antes do run completo
-ralph --audit --engine codex         # mesmos portões no Codex (ver abaixo)
+ralph --audit --to 3                 # um pedaço, para conferir o setup antes do run completo
+ralph --audit --from 12 --to 20      # qualquer faixa; o store guarda o que já foi auditado
+ralph --audit --full                 # ignora o store e reanalisa tudo
+ralph --audit --engine codex         # mesmos portões no Codex (ver "Claude Code e Codex")
 ```
 
-A engine padrão neste modo é o Claude: o classificador de cibersegurança da
-OpenAI recusa as sessões que escrevem prova de conceito (fases `[A]`/`[F]`), a
-menos que a conta tenha o acesso autorizado de segurança da OpenAI. Fase
-recusada falha na hora, sem ciclo de correção, e o relatório lista as fases
-para rodar com a outra engine.
-
-Roda no terminal, sem ninguém olhando: cada fase do `SURFACE.md` é um item de
-auditoria, numa sessão fria.
+Roda no terminal, sem ninguém olhando. Cada fase do `SURFACE.md` é um item de
+auditoria, numa sessão fria, em três passos:
 
 1. **Análise.** A sessão lê o código e escreve só em `.spec/security/audit/`:
-   `findings/phase-NN.md` (um `CHECK <ID>: CLEAN|NA|FINDING` por item, com
-   `where:` arquivo:linha) e, para cada achado, uma prova de conceito
-   `poc/<ID>.sh`. Não tem shell (Claude: Read, Glob, Grep, Write, Edit; Codex:
-   `--sandbox workspace-write`, sem rede nem Docker) e nunca roda o PoC.
-2. **PoCs.** O `ralph` roda cada um no sandbox aprovado, com `reset` antes de
-   cada um e no fim, e as personas no ambiente. Exit 0 = reproduziu, exit 3 =
-   não reproduziu; qualquer outro — ou exit 3 depois de erro de shell — é PoC
-   quebrado, que volta para a análise com a saída.
-3. **Verificador independente.** Uma sessão read-only (Claude: `sonnet`;
-   Codex: `gpt-6-luna` com esforço `medium`) julga cada check. Rejeitar um
-   CLEAN/NA devolve a fase; rejeitar um FINDING o torna `REJECTED`.
+   `findings/phase-NN.md`, com um `CHECK <ID>: CLEAN|NA|FINDING` por item e o
+   seu `where:` (arquivo:linha), e, para cada achado que dá para provar, um PoC
+   `poc/<ID>.sh`. A sessão não tem shell (Claude: Read, Glob, Grep, Write,
+   Edit; Codex: `--sandbox workspace-write`, sem rede nem Docker) e nunca roda
+   o PoC ela mesma.
+2. **PoCs.** O `ralph` roda cada PoC no sandbox aprovado. Ele reseta o sandbox
+   antes de cada um e no fim, e carrega as personas no ambiente. O contrato é
+   exit 0 quando o ataque reproduziu e exit 3 quando a defesa segurou. Qualquer
+   outro exit, um timeout (`RALPH_POC_TIMEOUT`, 180 s) ou um exit 3 depois de
+   erro de shell conta como PoC quebrado: volta para a análise com a saída.
+3. **Verificador independente.** Uma sessão read-only (Claude: `sonnet`; Codex:
+   `gpt-6-luna` com esforço `medium`) julga cada check contra o código.
+   Rejeitar um CLEAN ou NA devolve a fase para a análise; rejeitar um FINDING o
+   torna `REJECTED`.
 
-Vereditos finais em `results/phase-NN.tsv`: `CLEAN`, `NA`, `CONFIRMED`,
-`SUSPECT`, `REJECTED`. Achado não é falha, e o `ralph` nunca commita neste
-modo. O run inteiro aborta — mesmo com `--keep-going` — quando a análise
-escreve fora de `audit/` (nada é revertido; o relatório lista o que mudou),
-quando o `reset` do sandbox falha, ou no preflight: árvore suja, sandbox que não
-confere com a aprovação, sandbox que o `up` não traz de volta, ou
-`deps-audit.sh` que mexeu no projeto. O perfil de stack acrescenta ao checklist
-de cada tag o que conferir naquele stack (`profile_security_notes`).
+Cada check termina com um veredito, em `results/phase-NN.tsv`:
+
+| Veredito | Significado |
+|---|---|
+| `CLEAN` | a defesa existe, e o verificador concordou depois de ler o código |
+| `NA` | o check não se aplica a este item |
+| `CONFIRMED` | achado cujo PoC reproduziu o ataque no sandbox |
+| `SUSPECT` | achado cujo PoC não reproduziu, ou que não dava para provar no sandbox |
+| `REJECTED` | achado que o verificador não sustentou; a triagem ainda o vê |
+
+Achado não é falha: a fase fica verde quando os portões passam, sejam quais
+forem os vereditos. O `ralph` nunca commita neste modo. O run inteiro aborta,
+mesmo com `--keep-going`, quando:
+
+- a análise escreve fora de `audit/`. Nada é revertido, e o relatório lista o
+  que mudou;
+- um `reset` do sandbox falha;
+- o preflight encontra árvore suja, sandbox que não confere mais com a
+  aprovação, sandbox que o `up` não traz de volta, ou um `deps-audit.sh` que
+  mexeu no projeto.
+
+O perfil de stack acrescenta ao checklist genérico de cada tag o que conferir
+naquele stack (`profile_security_notes`). Com `--dashboard`, o painel mostra o
+placar de achados, as fases reaproveitadas do store e o que o `ralph` está
+fazendo entre uma sessão e outra.
 
 **Re-auditoria incremental.** Toda fase auditada vai para o store
-(`audit/store/<ckey>/`, chaveado pelo conteúdo, não pelo ID posicional) com os
-arquivos de que a análise dependeu: os citados na fase, os `where:` do findings
-e os que a sessão leu. Rodar de novo reaproveita, sem sessão, toda fase cujos
-arquivos e linha do `ACCESS.md` não mudaram — run interrompido retoma de onde
-parou, e `--from`/`--to` auditam em pedaços. `--full` reanalisa tudo.
+(`audit/store/<ckey>/`), chaveado pelo conteúdo, não pelo ID posicional, junto
+com o hash de todo arquivo de que a análise dependeu: os citados na fase, os
+`where:` dos achados e os que a sessão leu. No run seguinte, a fase cujos
+arquivos, linha do `ACCESS.md` e versão do prompt não mudaram é reaproveitada
+sem sessão. Assim, um run interrompido retoma de onde parou, `--from`/`--to`
+auditam em pedaços, e depois de uma correção só as fases tocadas são
+reanalisadas. `--full` reanalisa tudo.
 
 ### Etapa 4 — `/mktux:security-triage`
 
@@ -1303,69 +1490,159 @@ parou, e `--from`/`--to` auditam em pedaços. `--full` reanalisa tudo.
 ```
 
 Transforma os vereditos da auditoria em decisões, e as decisões em trabalho.
-Nunca roda prova de conceito e nunca muda código da aplicação; só escreve em
-`.spec/security/`:
+Nunca roda PoC e nunca muda código da aplicação. Produz:
 
 | Artefato | Conteúdo |
 |---|---|
-| `triage/inventory.tsv` | todo achado das fases auditadas (`CONFIRMED`, `SUSPECT`, `REJECTED`) mais os decididos que sumiram, cada um com o estado — escrito pelo `scripts/check-triage.sh collect` |
-| `REPORT.md` | os achados agrupados por causa raiz — um controle que falta ou está quebrado, fechado por uma correção — com severidade de critério escrito (impacto × facilidade de exploração), a evidência, os advisories de dependência por alcance, os limites do sandbox e um checklist manual |
+| `triage/inventory.tsv` | todo achado das fases auditadas (`CONFIRMED`, `SUSPECT`, `REJECTED`), mais os decididos que sumiram, cada um com o seu estado. Escrito pelo `scripts/check-triage.sh collect` |
+| `REPORT.md` | os achados agrupados por **causa raiz**: um controle que falta ou está quebrado, fechado por uma correção. Cada causa raiz traz uma severidade, a evidência, os advisories de dependência por alcance, os limites do sandbox e um checklist manual |
 | `DECISIONS.tsv` | a sua decisão por achado, presa a uma chave estável do achado (conteúdo, não o ID posicional) |
-| `FIXES.md` | uma fase do `ralph` por causa raiz a corrigir: o teste de regressão derivado da prova de conceito primeiro, depois a correção mínima |
+| `FIXES.md` | uma fase do `ralph` por causa raiz a corrigir: o teste de regressão derivado do PoC primeiro, depois a correção mínima |
 
-- **Você decide, só no CP3:** corrigir, aceitar o risco, falso positivo (os
-  dois com motivo) ou investigar. A decisão sobrevive à regeneração do
-  inventário; um risco aceito não é perguntado de novo até o código de que ele
-  depende mudar.
-- **Gates mecânicos.** O `scripts/check-triage.sh` (`collect`, `report`,
-  `decisions`, `fixes`) valida cada artefato: todo achado em exatamente uma
-  causa raiz, confiança recalculada, evidência citada, listas de herdados e
-  resolvidos exatas; todo fix decidido em exatamente uma fase, teste de
-  regressão primeiro, escrito como a lista fechada de cenários
-  (`<situação> → <resultado>`) que o verificador do `ralph` julga item a item,
-  todo PoC citado num cenário
-  (nunca numa nota à parte) como `<ator> envia `<entrada>` <input do ataque>
-  (PoC `<caminho>`) → <resultado>` (num item E, a entrada da linha dele no
-  `SURFACE.md`), e sub-itens de cada task num conjunto fechado (o verificador
-  cobra cada palavra). Artefato vermelho volta ao agent que o
-  escreveu (no máximo 2 ciclos) e nunca chega a você nem ao `ralph`.
-- **A sessão de correção recebe a sua causa raiz.** Cada fase do `FIXES.md`
-  cita o heading dela no `REPORT.md` no `**Read first:**`; o `ralph` põe essa
-  seção, e só ela, no prompt da sessão.
+**A severidade tem critério escrito.** Cada causa raiz diz por escrito impacto
+× facilidade de exploração: por exemplo, *impacto severo (dinheiro) × exploração
+fácil (sem autenticação) = critical*. Causa raiz sem nenhum membro `CONFIRMED`
+fica em `medium` ou abaixo, a menos que o relatório diga por escrito por que o
+risco se sustenta sem reprodução.
 
-O ciclo que fecha os achados, no terminal:
+**Todo achado tem um estado**, recalculado a cada triagem, para que você só seja
+perguntado sobre o que mudou:
 
-```bash
-ralph .spec/security/FIXES.md --dashboard   # aplica as correções, um commit por fase
-ralph --audit --dashboard                   # re-auditoria incremental: só o que mudou
-/mktux:security-triage                      # os corrigidos voltam como resolvidos
+| Estado | Quando | Perguntado de novo? |
+|---|---|---|
+| `new` | sem decisão registrada | sim |
+| `revalidate` | aceito ou falso positivo, e o código de que depende mudou; ou fix decidido, o código mudou e o achado persiste; ou em investigação | sim, mostrando a decisão anterior |
+| `pending-fix` | fix decidido, código igual: ainda não aplicado | não; continua no `FIXES.md` |
+| `carried` | aceito ou falso positivo, código igual | não; listado nas decisões herdadas |
+| `resolved` | tinha decisão aberta e a auditoria não o acha mais | não; listado como resolvido, uma vez |
+
+**Você decide, só no CP3**, em ordem de severidade. Cada causa raiz `critical`
+e `high` ganha a sua própria pergunta. Em `medium`, `low` e `info`, dá para
+resolver primeiro uma severidade inteira de uma vez (corrigir, aceitar ou
+investigar todas) ou ir uma a uma. Falso positivo é sempre julgado uma causa
+raiz por vez, e causa raiz com membro `revalidate` sempre ganha pergunta
+própria, com a decisão anterior e o motivo de ter voltado:
+
+| Decisão | Efeito |
+|---|---|
+| corrigir (`fix`) | entra no `FIXES.md`: teste de regressão a partir do PoC, depois a correção; o `ralph` aplica |
+| aceitar o risco (`accept`) | conhecido e aceito, com motivo obrigatório; não é perguntado de novo até o código dele mudar |
+| falso positivo (`false-positive`) | o achado não se sustenta, com motivo obrigatório; não é perguntado de novo até o código dele mudar |
+| investigar (`investigate`) | sem decisão agora; perguntado de novo na próxima triagem |
+
+**O plano de correções é escrito para o verificador.** O portão 3 do `ralph`
+julga cada task item a item, então o `FIXES.md` usa uma lista fechada de
+cenários que o `check-triage.sh fixes` exige. Uma fase fica assim. Os rótulos e
+as frases fixas ficam em português porque o gate os lê; a prosa segue a língua
+em que você escreve:
+
+```markdown
+## Phase 1: RC01 — Webhook de pagamento aceito sem verificar a assinatura (severity: critical)
+
+Achados: 636a8b8f46344897/A08
+**Read first:** `REPORT.md` `RC01: Webhook de pagamento aceito sem verificar a assinatura (severity: critical)`; findings `.spec/security/audit/findings/phase-15.md`
+
+- [ ] **Task:** Teste de regressão — `tests/security/payment_webhook_signature.test.ext` (arquivo novo) cobre estes cenários, um caso de teste cada:
+  - **Ordem:** escreva este teste antes da correção e confirme que ele falha contra o código atual; só então corrija
+  - **Arquivos:** `tests/security/payment_webhook_signature.test.ext`
+  - **Cenários:**
+    - guest envia `POST /webhooks/payment` sem assinatura (PoC `.spec/security/audit/poc/E214.sh`) → resposta 401 e nenhum pedido liberado
+    - o mesmo webhook com assinatura HMAC válida → resposta 200 e o pedido liberado (controle)
+- [ ] **Task:** Correção — verificar a assinatura HMAC antes do handler
+  - **Arquivos:** `src/webhooks/verify_signature.ext`, `src/routes.ext`
+  - **Acceptance criteria:**
+    - a rota `POST /webhooks/payment` passa pela verificação de assinatura antes do handler
+    - assinatura ausente ou inválida devolve 401 antes de qualquer escrita no banco
 ```
 
-O plano de correções é escrito no Claude Code. No Codex, a triagem coleta,
-escreve o `REPORT.md` e grava as decisões do CP3, e para antes do `FIXES.md`
-com o comando: o modelo da OpenAI, pela política de cibersegurança, recusa ou
-dilui um plano de testes que repete a prova de conceito (num run real, primeiro
-escreveu cenários abstratos que viraram um teste que nunca passava pela rota;
-depois parou sem escrever o plano). Rodar `/mktux:security-triage` no Claude
-Code reaproveita o relatório e as decisões e escreve só o plano.
+O que o gate confere nesse plano:
 
-O `FIXES.md` roda no modo implementação, no Claude por padrão como a
-auditoria, e o portão 3 usa o verificador da auditoria (Sonnet no Claude,
-`gpt-6-luna` com esforço `medium` no Codex) em vez do barato; o `ralph`
-reconhece o carimbo da triagem na linha 2. Com `--engine codex`, a sessão pode
-recusar, ou deixar "pendente" o teste que repete o pedido da prova de conceito
-(num run real, dois dos três ciclos de uma fase terminaram assim); a recusa
-explícita falha a fase na hora, sem ciclo de correção. Correção que muda
-dependências (lockfile) ou migrations deixa o sandbox desatualizado: refaça-o
-com `/mktux:security-sandbox` antes da re-auditoria. O perfil de stack diz como
-o teste de regressão é escrito e como uma dependência é atualizada
+- todo fix decidido está em exatamente uma fase, com o teste de regressão
+  primeiro;
+- a task de teste cita um arquivo, diz se ele é novo ou existente (no
+  existente, acrescentam-se casos, nunca se reescreve) e lista de 1 a 8
+  cenários no formato `<situação> → <resultado>`;
+- o cenário de cada achado é
+  ``<ator> envia `<entrada>` <input do ataque> (PoC `<caminho>`) → <resultado>``:
+  a entrada atacada, igual à linha dela no `SURFACE.md` (o que leva o teste
+  pela rota, e não direto ao handler), depois a única coisa que o ataque muda,
+  depois o PoC como referência;
+- todo PoC é citado num cenário, nunca numa nota à parte;
+- os sub-itens vêm de um conjunto fechado: `**Ordem:**`, `**Arquivos:**` e
+  `**Cenários:**` no teste, `**Arquivos:**` e `**Acceptance criteria:**` na
+  correção;
+- o `**Read first:**` cita o heading da causa raiz no `REPORT.md`. O `ralph` põe
+  essa seção, e só ela, no prompt da sessão de correção.
+
+Artefato vermelho volta ao agent que o escreveu, por no máximo 2 ciclos, e
+nunca chega a você nem ao `ralph`. Os outros gates da triagem conferem que todo
+achado está em exatamente uma causa raiz, que a confiança foi recalculada, que
+a evidência está citada e que as listas de herdados e resolvidos estão exatas.
+
+**Rodando o plano.** O `ralph` reconhece o carimbo da triagem na linha 2 do
+`FIXES.md` e muda dois defaults: a engine é o Claude, como na auditoria, e o
+portão 3 usa o verificador da auditoria (Sonnet no Claude, `gpt-6-luna` com
+esforço `medium` no Codex) em vez do barato. O verificador trata o PoC citado
+num cenário como a referência do achado, não como um roteiro a copiar: o teste
+manda o mesmo ataque pelo cliente de teste do próprio projeto, com os seus
+próprios valores, e nunca roda o PoC. O perfil de stack diz como o teste de
+regressão é escrito e como uma dependência é atualizada
 (`skills/security-triage/references/<perfil>.md`).
+
+### Claude Code e Codex
+
+Toda etapa roda nas duas engines, com os mesmos gates. No Claude Code, as
+skills delegam para subagents (`security-recon`, `security-surface`,
+`security-sandbox`, `security-triage`, `security-fixplan`); o Codex não tem
+subagent, então a skill roda os mesmos passos na própria sessão. A exceção é o
+trabalho que repete um ataque: a política de cibersegurança da OpenAI o recusa
+ou o dilui, então esse trabalho roda no Claude por padrão.
+
+| Passo | Claude Code | Codex |
+|---|---|---|
+| Etapa 1 — recon | ✅ | ✅ |
+| Etapa 2 — sandbox | ✅ | ✅ |
+| Etapa 3 — `ralph --audit` | ✅ padrão | `--engine codex`: o classificador pode recusar as fases que escrevem PoC (`[A]`/`[F]`), a menos que a conta tenha o acesso autorizado de segurança da OpenAI. Fase recusada falha na hora, sem ciclo de correção, e o relatório lista as fases para rodar no Claude |
+| Etapa 4 — coleta, `REPORT.md`, CP3 | ✅ | ✅ |
+| Etapa 4 — `FIXES.md` | ✅ | para antes do plano e mostra o comando do Claude Code; esse run reaproveita o relatório e as suas decisões |
+| `ralph .spec/security/FIXES.md` | ✅ padrão | `--engine codex`: a sessão pode recusar, ou deixar "pendente" o teste que repete o PoC |
+
+### Decisões de projeto, vindas de runs reais
+
+Cada regra acima existe porque algo deu errado num run real:
+
+- **O plano de correções é uma lista fechada de cenários, não prosa.** Com
+  critérios de aceite em prosa, o portão 3 reprovou uma correção certa três
+  ciclos seguidos, cobrando um detalhe diferente a cada vez. Com a lista
+  fechada, a mesma fase passou em 2 ciclos.
+- **O cenário nomeia a entrada atacada.** Sem ela, um teste montou a
+  requisição na mão e chamou o handler direto, sem nunca passar pela rota que o
+  ataque usou.
+- **O PoC é referência, não roteiro.** Um cenário que só dizia "envia o pedido
+  do PoC" fez o verificador cobrar uma cópia exata do PoC e reprovar um teste
+  certo. Quando o cenário passou a dizer o input do ataque, a mesma fase passou
+  em 1 ciclo (2m54s).
+- **O verificador também confere os vereditos limpos.** Um verificador que
+  rejeitou um CLEAN revelou um bug real que a primeira auditoria tinha deixado
+  passar, e o PoC dele confirmou.
+- **Recusa do provedor falha rápido.** O classificador da OpenAI recusou toda
+  sessão de uma fase que escreve PoC, e o `ralph` gastou os três ciclos de
+  correção na mesma recusa. Agora a recusa falha a fase na hora, e o trabalho
+  que repete ataques roda no Claude por padrão.
+- **O store guarda o que a sessão leu, não só o que ela citou.** Numa fase,
+  37 dos 56 arquivos de que a análise dependeu só apareciam no transcript da
+  sessão. Sem eles, uma re-auditoria poderia reaproveitar uma fase cujo código
+  mudou.
+- **Sessão de auditoria não carrega skill.** Uma sessão de análise no Codex
+  carregou sozinha o roteador de segurança do harness. Os dois prompts da
+  auditoria agora proíbem isso, e no Claude o `--disable-slash-commands` deixa
+  as skills de fora.
 
 ### Matriz de acesso no `/mktux:review-phases`
 
 Com `.spec/security/ACCESS.md` no projeto, o `security-auditor` que revisa cada
-fase passa a julgar autorização contra a matriz: código que libera mais do que a
-célula diz é achado, com o ID da entrada, o papel e a célula; célula `?` é
+fase passa a julgar autorização contra a matriz. Código que libera mais do que a
+célula diz é achado, com o ID da entrada, o papel e a célula. Célula `?` é
 reportada como *sem gabarito*.
 
 ---
@@ -1418,6 +1695,9 @@ natural — a skill de mesmo nome carrega.
 | `/mktux:security-sandbox [contexto]` | `security-sandbox` | etapa 2: sandbox Docker Compose isolado, personas por papel, gate estático e live, aprovação (CP2) |
 | `/mktux:security-triage [contexto]` | `security-triage` | etapa 4: achados por causa raiz (`REPORT.md`), as suas decisões (CP3), plano de correção para o `ralph` (`FIXES.md`) |
 
+A etapa 3 da auditoria de segurança não é um slash command: roda no terminal,
+com `ralph --audit` (veja a [Etapa 3](#etapa-3--ralph---audit)).
+
 Subagents (Claude Code): `test-runner`, `security-auditor`, `ai-context-inspector`,
 `ai-context-core`, `ai-context-docs`, `security-recon`, `security-surface`,
 `security-sandbox`, `security-triage`, `security-fixplan`.
@@ -1443,6 +1723,12 @@ Subagents (Claude Code): `test-runner`, `security-auditor`, `ai-context-inspecto
 | o `test-runner` devolve `ERROR:` de dependência faltando | o ambiente não está preparado. Ele nunca instala sozinho: rode o preparo que a linha cita (ex: `uv sync --extra dev`) |
 | os hooks do Laravel não disparam | não há `artisan` no diretório atual nem acima dele — confira com `mktux-profile.sh name` |
 | portão 0 vermelho com `recusou a sessao (politica de conteudo)` | o provedor da engine recusou a sessão pela política de conteúdo (num run real, um classificador de cibersegurança recusou toda sessão de uma fase). A fase não ganha ciclo de correção: rode-a com a outra engine, `--engine <outra> --from N --to N` |
+| `ralph --audit` aborta com `Aprovacao do sandbox nao confere` | os arquivos de `.spec/security/sandbox/` mudaram depois da sua aprovação (CP2). PoC nenhum roda num sandbox que ninguém aprovou: rode `/mktux:security-sandbox` de novo (gate ao vivo + CP2) |
+| `ralph --audit` aborta com `Sandbox fora do ar` | o `sandbox.sh up` falhou e a aplicação não responde. Rode `bash .spec/security/sandbox/sandbox.sh up` e depois `health` na mão para ver o erro; o Docker está rodando? |
+| `ralph --audit` aborta com `deps-audit.sh alterou o projeto` | a auditoria de dependências escreveu fora de `audit/deps/` (ela tem de ser read-only: nunca instala, nunca escreve lockfile). Nada foi revertido: revise o `git status` e corrija o script com `/mktux:security-recon` |
+| a triagem de segurança no Codex para antes do `FIXES.md` | esperado: o modelo da OpenAI recusa ou dilui um plano de testes que repete um PoC. Rode `/mktux:security-triage` no Claude Code; ele reaproveita o relatório e as suas decisões e escreve só o plano |
+| uma fase do `FIXES.md` no Codex deixa o teste do PoC "pendente", ou é recusada | a mesma política, na sessão de correção. Rode a fase sem `--engine` (o Claude é o padrão desse plano): `ralph .spec/security/FIXES.md --from N --to N` |
+| o `ralph --audit` continua reanalisando fases que você não mexeu | algo de que elas dependem mudou: um arquivo citado, um arquivo que a sessão leu, a linha delas no `ACCESS.md` ou a versão do prompt da auditoria (um release do harness que muda o prompt de análise a incrementa, e toda fase roda de novo uma vez). Senão, compare com `git diff` |
 | portão 0 vermelho com `passou de RALPH_SESSION_TIMEOUT` | um comando dentro da sessão esperou um input que nunca veio — prompt de confirmação, modo watch, servidor em primeiro plano. O prompt pede stdin fechado (`< /dev/null`); corrija o teste ou o comando que pergunta |
 | o run reinicia da fase 1 depois de você editar o plano | editar o `project-phases.md` invalida o stamp e zera o `.progress`. Fase já commitada como `feat(phase-N): <título>` é revalidada contra HEAD sem sessão; `--from N` pula de vez as anteriores |
 | `ralph: command not found` | rode o passo 3 da instalação, e confira que `~/.local/bin` está no PATH |
