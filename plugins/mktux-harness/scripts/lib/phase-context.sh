@@ -138,7 +138,8 @@ phase_context() {
     [ -f "$doc" ] || continue
     base=$(basename "$doc")
     [ "$base" = "$(basename "$plan")" ] && continue
-    names=$(printf '%s\n' "$refs" | awk -F'\t' -v d="$base" '$1 == d || $1 == "*" { print $2 }')
+    # Documento citado com caminho (`.spec/security/REPORT.md`) casa pelo nome.
+    names=$(printf '%s\n' "$refs" | awk -F'\t' -v d="$base" '{ n = $1; sub(/^.*\//, "", n) } n == d || $1 == "*" { print $2 }')
     chunk=$(phase_context_extract "$doc" "$names" "$us" "$br")
     [ -n "$chunk" ] || continue
     out="${out}"$'\n'"### ${base}"$'\n'"~~~~markdown"$'\n'"${chunk}"$'\n'"~~~~"$'\n'

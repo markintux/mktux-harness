@@ -438,6 +438,11 @@ case "$scenario" in
       exit 1
     fi
     ;;
+  refusal)
+    # Classificador de conteudo do provedor recusa toda sessao.
+    echo "ERROR: This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request."
+    exit 1
+    ;;
   sigint)
     # Ctrl-C durante a sessao: o shell devolve 128+SIGINT.
     echo "Interrompido."
@@ -1385,7 +1390,7 @@ if case_enabled sibling-docs; then
 
 ## Phase 1: Foundation
 
-**Read first:** `feature-description.md` next to this file, section "Overview"; rule BR-02; `database-schema.md`, table `sales`.
+**Read first:** `feature-description.md` next to this file, section "Overview"; rule BR-02; `docs/features/barcode/database-schema.md`, table `sales`.
 
 - [ ] **Task:** cria o arquivo A
 - [ ] `tests/scan` (new file) covers these scenarios, one test case each:
@@ -1446,7 +1451,7 @@ DOC
   assert_contains "$prompt" "**US-1.1** — As a cashier" "story citada no cenario de teste"
   assert_not_contains "$prompt" "US-1.2** — As a manager" "story nao citada fica fora"
   assert_not_contains "$prompt" "Tela de caixa." "secao nao citada fica fora"
-  assert_contains "$prompt" "Table sales {" "tabela citada: bloco DBML"
+  assert_contains "$prompt" "Table sales {" "tabela citada: bloco DBML (documento citado com caminho casa pelo nome)"
   assert_not_contains "$prompt" "Table refunds {" "tabela nao citada fica fora"
   assert_contains "$prompt" "Nao leia inteiros" "docs completos so para consulta pontual"
   assert_contains "$prompt" "O gate 2 executa" "implementacao delega suite completa ao gate 2"
@@ -1916,6 +1921,7 @@ if case_enabled verify-prompt; then
   # Task de teste: lista de cenarios fechada. Sem isso o verificador inventa a
   # lista a cada ciclo e o alvo da correcao muda sem o plano mudar.
   assert_contains "$vp" "Nao exija cenario, classe ou camada" "task de teste: so os cenarios listados"
+  assert_contains "$vp" "o PoC e a referencia do achado, nao um" "cenario com PoC: o PoC e referencia, nao roteiro"
   assert_contains "$vp" "INCOMPLETE cita o cenario que falta" "task de teste: INCOMPLETE aponta o bullet"
   assert_contains "$d/repo/.phases/prompts/phase-01.cycle-1.txt" "de teste por cenario listado" "impl: um caso de teste por cenario"
 
@@ -2573,6 +2579,22 @@ if case_enabled transient-impl; then
   assert_contains "$d/out.log" "Erro passageiro do provedor (impl)" "erro do provedor reportado"
   test -f "$d/repo/.phases/logs/phase-01.cycle-1.transient-1.log" \
     && ok "log da tentativa que caiu preservado" || bad "log da tentativa que caiu preservado"
+fi
+
+# ---------------------------------------------------------------------------
+# 60b. Provedor recusa a sessao pela politica de conteudo -> falha ja, sem ciclo.
+#      Num run real o classificador do provedor recusou a mesma fase nos tres
+#      ciclos: o mesmo prompt e recusado de novo.
+# ---------------------------------------------------------------------------
+if case_enabled provider-refusal; then
+  header "60b. recusa do provedor na implementacao -> sem ciclo de correcao"
+  d=$(new_case provider-refusal)
+  rc=$(run_ralph "$d" refusal --engine codex --test-cmd "$d/test.sh")
+  assert_eq 1 "$rc" "exit 1"
+  assert_eq 1 "$(cat "$d/state/impl_calls")" "uma sessao so (nenhum ciclo de correcao)"
+  assert_contains "$d/out.log" "o provedor (codex) recusou a sessao" "recusa reportada"
+  assert_contains "$d/out.log" "--engine claude --from 1 --to 1" "manda rodar a fase com a outra engine"
+  assert_eq 1 "$(commits "$d")" "nada commitado"
 fi
 
 # ---------------------------------------------------------------------------

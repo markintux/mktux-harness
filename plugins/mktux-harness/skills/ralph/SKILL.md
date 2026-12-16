@@ -32,6 +32,7 @@ ralph docs/features/<slug>/project-phases.md --from 3   # retoma da fase 3
 ralph docs/features/<slug>/project-phases.md --dashboard # painel neste terminal
 ralph docs/features/<slug>/project-phases.md --to 4     # para depois da fase 4
 ralph --audit --dashboard                               # auditoria de seguranca (ver Modo auditoria)
+ralph .spec/security/FIXES.md --dashboard               # correcoes decididas na triagem (etapa 4)
 ralph-watch                                             # painel em outro terminal
 ralph --help                                            # referencia completa
 ```
@@ -40,7 +41,7 @@ Opcoes que mais importam:
 
 | Flag | Efeito |
 |---|---|
-| `--engine codex\|claude` | engine (default: `codex`; no `--audit`, `claude`) |
+| `--engine codex\|claude` | engine (default: `codex`; no `--audit` e no `FIXES.md` da triagem, `claude`) |
 | `--model <nome>` | modelo da engine |
 | `--effort <nivel>` | raciocinio (codex: `low`..`ultra`, claude: `low`..`max`) |
 | `--from N` | comeca na fase N, limpando do progresso as fases >= N |
@@ -98,7 +99,11 @@ como feita, sem commit.
 
 Roda em toda fase por default (`RALPH_VERIFY=always`). Usa modelo barato (claude:
 haiku; codex: gpt-6-luna com esforco baixo) — e leitura e checklist, nao precisa
-do modelo de implementacao.
+do modelo de implementacao. O `FIXES.md` da triagem (carimbo
+`/mktux:security-triage` na linha 2) sobe para o verificador da auditoria
+(claude: sonnet; codex: gpt-6-luna com esforco medio): ele julga se o teste de
+regressao repete o ataque do PoC. `RALPH_VERIFY_MODEL`/`RALPH_VERIFY_EFFORT`
+trocam os dois.
 
 O ralph numera as tasks da fase no prompt do verificador e lista os arquivos
 alterados na fase como ponto de partida. As ferramentas dependem da engine:
@@ -418,6 +423,16 @@ pedacos; `--full` reanalisa tudo.
 
 O sandbox continua de pe no fim: `bash .spec/security/sandbox/sandbox.sh down`.
 
+**Depois da auditoria.** O `/mktux:security-triage` agrupa os achados por causa
+raiz, registra a decisao do dev sobre cada um e gera o
+`.spec/security/FIXES.md`: uma fase por causa raiz, teste de regressao derivado
+do PoC primeiro. Ele roda como qualquer plano (`ralph .spec/security/FIXES.md`,
+modo implementacao, um commit por fase), mas no `claude` por default e com o
+verificador da auditoria: o ralph reconhece o carimbo da triagem na linha 2; o `**Read first:**` de cada fase cita
+a secao da causa raiz no `REPORT.md`, que o ralph recorta para o prompt. Rodar
+o `FIXES.md` reescreve `.phases/`, mas nao o store: o `ralph --audit` seguinte
+reanalisa so as fases cujo codigo as correcoes mudaram.
+
 ## Onde o run deixa rastro
 
 ```
@@ -476,6 +491,7 @@ sessao.
 | `gate 3 — verificador sem veredito` | o codigo nao foi julgado: verificador caiu ou respondeu fora do formato duas vezes. Leia `verify-M.log` e `verify-M.no-verdict.log`; as tasks nao sao a causa |
 | `Gate 3 — recurso aprovou` | o verificador barato reprovou, a correcao nao mudou nada e o modelo de implementacao aprovou o mesmo codigo. Normal. Se acontecer em toda fase, o verificador barato nao esta lendo o codigo: suba `RALPH_VERIFY_EFFORT` ou troque `RALPH_VERIFY_MODEL` |
 | fase travada depois de `recurso tambem reprovou` | o verificador barato e o modelo de implementacao leram o mesmo codigo e reprovaram: agora a causa provavel e a task |
+| gate 0 vermelho com `recusou a sessao (politica de conteudo)` | o provedor da engine recusou a sessao pela politica de conteudo (num run real, um classificador de ciberseguranca recusou toda sessao de uma fase). A fase nao ganha ciclo de correcao, em nenhum modo: rode-a com a outra engine, `--engine <outra> --from N --to N` |
 | gate 0 vermelho com `passou de RALPH_SESSION_TIMEOUT` | um comando da sessao esperou input que nunca veio (prompt de confirmacao, modo watch, servidor em primeiro plano). O prompt ja pede stdin fechado; ache e corrija o teste ou comando que pergunta — o fim do `cycle-M.log` mostra o ultimo comando |
 | fase reprova em todo ciclo ate esgotar | task com escape condicional (*"faca X, mas se ficar estranho, deixe"*). O verificador escolhe INCOMPLETE na duvida |
 | gate 2 sempre vermelho no primeiro run | ambiente do perfil incompleto. A causa de cada perfil esta em *Perfis de stack* |
