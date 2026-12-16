@@ -1,6 +1,6 @@
 ---
 name: security
-description: Roteador da auditoria de seguranca do mktux-harness. Mostra o estado dos artefatos em .spec/security/ (mapa, inventario, matriz de acesso, sandbox, gates, aprovacao) e avanca um passo da cadeia. Use quando o usuario pedir uma auditoria de seguranca da aplicacao, perguntar em que pe a auditoria esta, ou disser /mktux:security. Nao escreve artefato nenhum por conta propria.
+description: Roteador da auditoria de seguranca do mktux-harness. Mostra o estado dos artefatos em .spec/security/ (mapa, inventario, matriz de acesso, sandbox, gates, aprovacao, auditoria, triagem) e avanca um passo da cadeia. Use quando o usuario pedir uma auditoria de seguranca da aplicacao, perguntar em que pe a auditoria esta, ou disser /mktux:security. Nao escreve artefato nenhum por conta propria.
 ---
 
 # mktux — roteador da auditoria de seguranca
@@ -16,12 +16,15 @@ edita** os artefatos: quem escreve sao as skills `security-*` que voce invoca.
 | 1 — mapa | `security-recon` | `LIFECYCLE.md`, `enumerate.sh`, `deps-audit.sh`, `SURFACE.md`, `ACCESS.md` |
 | 2 — sandbox | `security-sandbox` | `SANDBOX.md`, `sandbox/` (`sandbox.sh`, `compose.yaml`, `.env.sandbox`, `personas.env`, `selftest-mutate.sh`, `APPROVED`) |
 | 3 — auditoria | `ralph --audit` (terminal) | `audit/` (`findings/`, `poc/`, `evidence/`, `results/`, `store/`, `deps/`) |
+| 4 — triagem | `security-triage` | `REPORT.md`, `DECISIONS.tsv`, `FIXES.md`, `triage/` |
 
 A etapa 3 roda fora da conversa: `ralph --audit`, no terminal, audita o
 `SURFACE.md` fase a fase em sessoes frias, roda as provas de conceito no
 sandbox aprovado e um verificador independente julga cada check. Rodar de novo
-reaproveita as fases cujo codigo nao mudou. A triagem dos achados (etapa 4)
-ainda nao faz parte desta versao do harness.
+reaproveita as fases cujo codigo nao mudou. A etapa 4 agrupa os achados por
+causa raiz, registra a decisao do dev sobre cada um e gera o `FIXES.md`, que o
+`ralph` aplica como qualquer plano; a re-auditoria seguinte devolve os
+corrigidos como resolvidos.
 
 `.spec/security/` fica fora do git (`.git/info/exclude`): guarda o mapa da
 superficie de ataque e provas de conceito funcionais.
@@ -54,12 +57,19 @@ test -f .spec/security/sandbox/sandbox.sh && bash <plugin>/scripts/check-sandbox
 grep -c '^## Phase [0-9]' .spec/security/SURFACE.md 2>/dev/null
 ls .spec/security/audit/results/*.tsv 2>/dev/null | wc -l
 cat .spec/security/audit/results/*.tsv 2>/dev/null | cut -f2 | sort | uniq -c
+for f in REPORT.md DECISIONS.tsv FIXES.md; do
+  test -f ".spec/security/$f" && echo "presente: $f" || echo "ausente: $f"
+done
+test -f .spec/security/REPORT.md && find .spec/security/audit/results -name '*.tsv' -newer .spec/security/REPORT.md 2>/dev/null | head -1
+awk -F'\t' '!/^#/ && NF == 8 { n[$2 "/" $8]++ } END { for (k in n) print n[k], k }' .spec/security/DECISIONS.tsv 2>/dev/null
+grep -c '^## Phase [0-9]' .spec/security/FIXES.md 2>/dev/null
 ```
 
 Os dois gates, assim, so leem e conferem: o `check-surface.sh` nunca executa o
 `enumerate.sh` nem o `deps-audit.sh`, e o `check-sandbox.sh` sem `--live` nao
 sobe container nem roda o `sandbox.sh`. Voce nunca executa nenhum desses
-scripts, e nunca passa `--live` nem `--approve`.
+scripts, e nunca passa `--live` nem `--approve`. O `check-triage.sh` nem roda
+aqui: o `collect` grava o inventario, e quem o roda e a skill de triagem.
 
 ### 2 — Relatorio
 
@@ -74,6 +84,9 @@ Uma tabela so:
 | `ACCESS.md` | `presente — <n> celulas sem gabarito` / `ausente` |
 | `SANDBOX.md` + `sandbox/` | `aprovado` (`approval=current`) / `aprovacao obsoleta` (`stale`) / `nao aprovado` (`none`) / `gate vermelho` / `ausente` |
 | `audit/` | `<n> de <total> fases auditadas — <c> confirmados · <s> suspeitos · <r> rejeitados` / `nao rodada` |
+| `REPORT.md` | `presente` / `presente — auditoria mais nova que a triagem` (o `find -newer` imprimiu algo) / `ausente` |
+| `DECISIONS.tsv` | `<n> decisoes — <contagem por decisao/status>` / `ausente` |
+| `FIXES.md` | `<n> fases` / `ausente` |
 
 Depois da tabela: as linhas `SUMMARY` dos gates, verbatim, e — quando o `git:`
 do carimbo do `SURFACE.md` difere do `HEAD` — uma linha dizendo que o codigo
@@ -100,9 +113,9 @@ e dona da conversa e dos arquivos.
 6. **Gate do sandbox vermelho, ou `approval` diferente de `current` no
    `SUMMARY` dele** → invoque `security-sandbox`; ela retoma pelo gate e leva
    ao CP2.
-7. **Tudo verde e aprovado, auditoria nao rodada ou incompleta** → nao invoque
-   nada. Diga para rodar, num terminal fora desta sessao (o run e longo e roda
-   sozinho):
+7. **Tudo verde e aprovado, auditoria nao rodada** (nenhum results) → nao
+   invoque nada. Diga para rodar, num terminal fora desta sessao (o run e longo
+   e roda sozinho):
 
    ```bash
    ralph --audit --dashboard            # tudo
@@ -110,15 +123,28 @@ e dona da conversa e dos arquivos.
    ```
 
    Run interrompido retoma do ponto: as fases ja auditadas saem do store.
-8. **Auditoria completa** → nao invoque nada. Reporte o placar e onde estao os
-   achados (`.spec/security/audit/results/`, `findings/`, `evidence/`). Com o
-   codigo mudado desde o mapa, acrescente que re-rodar `/mktux:security-recon`
-   atualiza o inventario e que `ralph --audit` de novo reanalisa so o que
-   mudou. O `security-auditor` do `/mktux:review-phases` ja usa o `ACCESS.md`
-   como gabarito de autorizacao.
+8. **Auditoria incompleta, e `REPORT.md` ausente ou mais velho que os results**
+   → uma pergunta ao dev: completar a auditoria antes (no terminal,
+   `ralph --audit --dashboard`, que retoma do ponto) ou triar o que ja foi
+   auditado agora (`security-triage`; os achados das fases que faltam entram
+   numa triagem seguinte). Invoque a skill se o dev escolher triar.
+9. **Auditoria completa, e `REPORT.md` ausente ou mais velho que os results** →
+   invoque `security-triage`.
+10. **Triagem em dia e `FIXES.md` presente** → nao invoque nada. Diga para rodar
+    no terminal, nesta ordem: `ralph .spec/security/FIXES.md --dashboard`
+    (aplica as correcoes, um commit por fase), `ralph --audit --dashboard`
+    (re-auditoria incremental) e `/mktux:security-triage` (os corrigidos voltam
+    como resolvidos).
+11. **Triagem em dia, sem `FIXES.md`** → nao invoque nada. Reporte o placar, as
+    decisoes e onde estao os achados (`.spec/security/REPORT.md`,
+    `audit/findings/`, `audit/evidence/`). Auditoria incompleta → `ralph
+    --audit` a completa. Com o codigo mudado desde o mapa, acrescente que
+    re-rodar `/mktux:security-recon` atualiza o inventario e que `ralph --audit`
+    de novo reanalisa so o que mudou. O `security-auditor` do
+    `/mktux:review-phases` ja usa o `ACCESS.md` como gabarito de autorizacao.
 
 No Claude Code, invoque via SlashCommand quando disponivel
-(`/mktux:security-recon`, `/mktux:security-sandbox`). No Codex, carregue a skill pelo nome. Se a invocacao
+(`/mktux:security-recon`, `/mktux:security-sandbox`, `/mktux:security-triage`). No Codex, carregue a skill pelo nome. Se a invocacao
 falhar, recomende a skill por nome — nunca deixe o dev sem proximo passo.
 
 ## Regras

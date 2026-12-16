@@ -299,6 +299,7 @@ scripts/test-layout.sh     # manifests, profiles, skill references, hooks, mktux
 scripts/test-check-surface.sh  # security inventory gate, one round per awk (gawk, mawk, busybox)
 scripts/test-check-sandbox.sh  # audit sandbox gate, with fake docker and curl, one round per awk
 scripts/test-ralph-audit.sh    # ralph --audit, with a fake sandbox.sh, one round per awk
+scripts/test-check-triage.sh   # triage gate, ckey parity with ralph --audit, one round per awk
 ```
 
 ---
@@ -1164,10 +1165,10 @@ hand-written content.
 ## Security audit
 
 A white-box audit of the whole application, in stages, each with a mechanical
-gate and a human checkpoint. This version ships stages 1 (the map), 2 (the
-sandbox) and 3 (the item-by-item audit by `ralph --audit`, which runs the
-proofs of concept in the approved sandbox). Stage 4 — the root-cause triage
-with its fix plan — comes in the next version.
+gate and a human checkpoint: 1 (the map), 2 (the sandbox), 3 (the
+item-by-item audit by `ralph --audit`, which runs the proofs of concept in the
+approved sandbox) and 4 (the root-cause triage, your decision on each finding
+and the fix plan that `ralph` applies).
 
 `/mktux:security` shows the state and calls the next step.
 
@@ -1299,6 +1300,69 @@ every phase whose files and `ACCESS.md` row did not change — so an interrupted
 run resumes where it stopped, and `--from`/`--to` audit in slices. `--full`
 re-analyzes everything.
 
+### Stage 4 — `/mktux:security-triage`
+
+```
+/mktux:security-triage [optional context]
+```
+
+Turns the audit's verdicts into decisions, and the decisions into work. It
+never runs a proof of concept and never changes application code; it writes
+only under `.spec/security/`:
+
+| Artifact | Content |
+|---|---|
+| `triage/inventory.tsv` | every finding of the audited phases (`CONFIRMED`, `SUSPECT`, `REJECTED`) plus the decided ones that disappeared, each with its state — written by `scripts/check-triage.sh collect` |
+| `REPORT.md` | the findings grouped by root cause — one control missing or broken, closed by one fix — with a severity whose criteria are written (impact × exploitability), the evidence, the dependency advisories by reach, the sandbox's limits and a manual checklist |
+| `DECISIONS.tsv` | your decision per finding, keyed by a stable finding key (content, not the positional ID) |
+| `FIXES.md` | one `ralph` phase per root cause to fix: the regression test derived from the proof of concept first, then the minimal correction |
+
+- **You decide, at CP3 only:** fix, accept the risk, false positive (both with
+  a reason) or investigate. A decision survives a regenerated inventory; an
+  accepted risk is not asked again until the code it depends on changes.
+- **Mechanical gates.** `scripts/check-triage.sh` (`collect`, `report`,
+  `decisions`, `fixes`) validates every artifact: every finding in exactly one
+  root cause, confidence recomputed, evidence cited, inherited and resolved
+  lists exact; every decided fix in exactly one phase, regression test first,
+  written as the closed list of scenarios (`<situation> → <result>`) that
+  `ralph`'s verifier judges item by item, every PoC cited in a scenario
+  (never in a side note) as `<actor> envia `<entry>` <attack input> (PoC
+  `<path>`) → <result>` (for an E item, the entry on its `SURFACE.md` line),
+  and a closed set of sub-items per task (the verifier demands every word). A red artifact goes back to the agent that wrote it (at most
+  2 cycles) and never reaches you or `ralph`.
+- **The fix session gets its root cause.** Each `FIXES.md` phase cites its
+  `REPORT.md` heading in `**Read first:**`; `ralph` puts that section, and only
+  that one, into the session's prompt.
+
+The loop that closes the findings, in the terminal:
+
+```bash
+ralph .spec/security/FIXES.md --dashboard   # applies the fixes, one commit per phase
+ralph --audit --dashboard                   # incremental re-audit: only what changed
+/mktux:security-triage                      # fixed findings come back as resolved
+```
+
+The fix plan is written in Claude Code. In Codex the triage collects, writes
+`REPORT.md` and records your CP3 decisions, then stops before `FIXES.md` and
+gives you the command: OpenAI's model, under its cybersecurity policy, refuses
+or waters down a plan of tests that replay the proof of concept (in a real run
+it first wrote abstract scenarios that became a test that never went through
+the route, then stopped without writing the plan). Running
+`/mktux:security-triage` in Claude Code reuses the report and the decisions and
+writes only the plan.
+
+`FIXES.md` runs in implementation mode, on Claude by default like the audit,
+with the audit's verifier at gate 3 (Sonnet on Claude, `gpt-6-luna` at
+`medium` effort on Codex) instead of the cheap one; `ralph` recognizes the
+triage stamp on line 2. With `--engine codex`, the session may refuse, or
+leave "pending" the test that replays the proof of concept's request (in a
+real run, two of a phase's three cycles ended that way); a hard refusal fails
+the phase at once, without fix cycles. A fix that changes dependencies
+(a lockfile) or migrations makes the sandbox outdated: rebuild it with
+`/mktux:security-sandbox` before the re-audit. The stack profile says how the
+regression test is written and how one dependency is updated
+(`skills/security-triage/references/<profile>.md`).
+
 ### Access matrix in `/mktux:review-phases`
 
 With `.spec/security/ACCESS.md` in the project, the `security-auditor` that
@@ -1353,10 +1417,11 @@ natural language — the skill of the same name loads.
 | `/mktux:security` | `security` | security audit router: state of `.spec/security/` + advance one step |
 | `/mktux:security-recon [context]` | `security-recon` | stage 1: request map, entry inventory (`SURFACE.md`) and access matrix (`ACCESS.md`) |
 | `/mktux:security-sandbox [context]` | `security-sandbox` | stage 2: isolated Docker Compose sandbox, personas per role, static and live gate, approval (CP2) |
+| `/mktux:security-triage [context]` | `security-triage` | stage 4: findings by root cause (`REPORT.md`), your decisions (CP3), fix plan for `ralph` (`FIXES.md`) |
 
 Subagents (Claude Code): `test-runner`, `security-auditor`, `ai-context-inspector`,
 `ai-context-core`, `ai-context-docs`, `security-recon`, `security-surface`,
-`security-sandbox`.
+`security-sandbox`, `security-triage`, `security-fixplan`.
 
 ---
 
@@ -1378,6 +1443,7 @@ Subagents (Claude Code): `test-runner`, `security-auditor`, `ai-context-inspecto
 | ralph or `test-runner` picks the wrong test command | check with `mktux-profile.sh test-cmd` (see [Stack profiles](#stack-profiles)); override with `--test-cmd` or `RALPH_TEST_CMD` |
 | `test-runner` returns `ERROR:` about a missing dependency | the environment is not set up. It never installs on its own: run the setup the line names (e.g. `uv sync --extra dev`) |
 | the Laravel hooks do not fire | there is no `artisan` at or above the current directory — check with `mktux-profile.sh name` |
+| gate 0 red with `recusou a sessao (politica de conteudo)` | the engine's provider refused the session on content policy (in a real run, a cybersecurity classifier refused every session of a phase). The phase gets no fix cycles: run it with the other engine, `--engine <other> --from N --to N` |
 | gate 0 red with `passou de RALPH_SESSION_TIMEOUT` | a command inside the session waited for input that never came — a confirmation prompt, watch mode, a server in the foreground. The prompt asks for stdin closed (`< /dev/null`); fix the test or command that prompts |
 | the run restarts from phase 1 after you edit the plan | editing `project-phases.md` invalidates the stamp and clears `.progress`. A phase already committed as `feat(phase-N): <title>` is revalidated against HEAD with no session; `--from N` skips the earlier ones outright |
 | `ralph: command not found` | run installation step 3, and check `~/.local/bin` is on your PATH |
@@ -1417,10 +1483,11 @@ mktux-harness/
     │   ├── ai-context/               AGENTS tree from the implemented code
     │   ├── security/                   security audit router
     │   ├── security-recon/             stage 1 + references/{laravel,node,python}.md
-    │   └── security-sandbox/           stage 2 + references/{laravel,node,python}.md
+    │   ├── security-sandbox/           stage 2 + references/{laravel,node,python}.md
+    │   └── security-triage/            stage 4 + references/{laravel,node,python}.md
     ├── agents/                         Claude only: test-runner, security-auditor,
     │                                   ai-context-{inspector,core,docs},
-    │                                   security-{recon,surface,sandbox}
+    │                                   security-{recon,surface,sandbox,triage,fixplan}
     ├── hooks/
     │   ├── hooks.json                  Claude  (${CLAUDE_PLUGIN_ROOT})
     │   ├── codex-hooks.json            Codex   (${PLUGIN_ROOT})
@@ -1445,6 +1512,8 @@ mktux-harness/
         ├── check-sandbox.sh            sandbox gate (static, --live, --approve)
         ├── test-check-sandbox.sh       check-sandbox.sh suite, fake docker and curl
         ├── test-ralph-audit.sh         ralph --audit suite, fake sandbox.sh, one round per awk
+        ├── check-triage.sh             triage gate (collect, report, decisions, fixes)
+        ├── test-check-triage.sh        check-triage.sh suite, one round per awk
         └── mktux-setup.sh              installs the PATH wrappers
 ```
 
@@ -1464,8 +1533,8 @@ Started from the
 timeouts, stack profiles, Codex support, the `ralph-watch` panel and the
 phase-writing rules were built and hardened in production runs on this harness.
 
-The security audit (`/mktux:security-recon`, `/mktux:security-sandbox` and
-their gates) was ported from the same project's audit pipeline, at commit
+The security audit (`/mktux:security-recon`, `/mktux:security-sandbox`,
+`ralph --audit`, `/mktux:security-triage` and their gates) was ported from the same project's audit pipeline, at commit
 [`fa9c123`](https://github.com/beerandcodeteam/beer-and-code-harness/commit/fa9c123),
 and adapted to the stack-agnostic core: commands became skills, stack idioms
 moved to the profiles and the examples were rewritten.

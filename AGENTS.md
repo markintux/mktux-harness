@@ -28,11 +28,13 @@ bash plugins/mktux-harness/scripts/test-ralph.sh
 bash plugins/mktux-harness/scripts/test-check-surface.sh
 bash plugins/mktux-harness/scripts/test-check-sandbox.sh
 bash plugins/mktux-harness/scripts/test-ralph-audit.sh
+bash plugins/mktux-harness/scripts/test-check-triage.sh
 ```
 
-A `test-check-surface.sh`, a `test-check-sandbox.sh` e a `test-ralph-audit.sh`
-rodam a suite uma vez por awk instalado (gawk, mawk, busybox): os gates da
-auditoria de seguranca precisam dar o mesmo veredito em todos. A do sandbox usa
+A `test-check-surface.sh`, a `test-check-sandbox.sh`, a `test-ralph-audit.sh`
+e a `test-check-triage.sh` rodam a suite uma vez por awk instalado (gawk, mawk,
+busybox): os gates da auditoria de seguranca precisam dar o mesmo veredito em
+todos. A do sandbox usa
 `docker` e `curl` falsos, e a do `ralph --audit` um `sandbox.sh` falso e um mock
 das engines: nenhuma precisa de Docker nem de rede.
 

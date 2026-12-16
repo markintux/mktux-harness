@@ -299,6 +299,7 @@ scripts/test-layout.sh     # manifests, perfis, references das skills, hooks, mk
 scripts/test-check-surface.sh  # gate do inventário de segurança, uma rodada por awk (gawk, mawk, busybox)
 scripts/test-check-sandbox.sh  # gate do sandbox da auditoria, com docker e curl falsos, uma rodada por awk
 scripts/test-ralph-audit.sh    # ralph --audit, com sandbox.sh falso, uma rodada por awk
+scripts/test-check-triage.sh   # gate da triagem, ckey igual à do ralph --audit, uma rodada por awk
 ```
 
 ---
@@ -1164,10 +1165,10 @@ mão.
 ## Auditoria de segurança
 
 Auditoria de caixa-branca da aplicação inteira, em etapas com gate mecânico e
-checkpoint humano. Esta versão traz as etapas 1 (o mapa), 2 (o sandbox) e 3 (a
-auditoria item a item pelo `ralph --audit`, que roda as provas de conceito no
-sandbox aprovado). A etapa 4 — a triagem por causa raiz com o plano de
-correção — chega na próxima versão.
+checkpoint humano: 1 (o mapa), 2 (o sandbox), 3 (a auditoria item a item pelo
+`ralph --audit`, que roda as provas de conceito no sandbox aprovado) e 4 (a
+triagem por causa raiz, a sua decisão sobre cada achado e o plano de correção
+que o `ralph` aplica).
 
 O `/mktux:security` mostra o estado e chama o próximo passo.
 
@@ -1295,6 +1296,71 @@ e os que a sessão leu. Rodar de novo reaproveita, sem sessão, toda fase cujos
 arquivos e linha do `ACCESS.md` não mudaram — run interrompido retoma de onde
 parou, e `--from`/`--to` auditam em pedaços. `--full` reanalisa tudo.
 
+### Etapa 4 — `/mktux:security-triage`
+
+```
+/mktux:security-triage [contexto opcional]
+```
+
+Transforma os vereditos da auditoria em decisões, e as decisões em trabalho.
+Nunca roda prova de conceito e nunca muda código da aplicação; só escreve em
+`.spec/security/`:
+
+| Artefato | Conteúdo |
+|---|---|
+| `triage/inventory.tsv` | todo achado das fases auditadas (`CONFIRMED`, `SUSPECT`, `REJECTED`) mais os decididos que sumiram, cada um com o estado — escrito pelo `scripts/check-triage.sh collect` |
+| `REPORT.md` | os achados agrupados por causa raiz — um controle que falta ou está quebrado, fechado por uma correção — com severidade de critério escrito (impacto × facilidade de exploração), a evidência, os advisories de dependência por alcance, os limites do sandbox e um checklist manual |
+| `DECISIONS.tsv` | a sua decisão por achado, presa a uma chave estável do achado (conteúdo, não o ID posicional) |
+| `FIXES.md` | uma fase do `ralph` por causa raiz a corrigir: o teste de regressão derivado da prova de conceito primeiro, depois a correção mínima |
+
+- **Você decide, só no CP3:** corrigir, aceitar o risco, falso positivo (os
+  dois com motivo) ou investigar. A decisão sobrevive à regeneração do
+  inventário; um risco aceito não é perguntado de novo até o código de que ele
+  depende mudar.
+- **Gates mecânicos.** O `scripts/check-triage.sh` (`collect`, `report`,
+  `decisions`, `fixes`) valida cada artefato: todo achado em exatamente uma
+  causa raiz, confiança recalculada, evidência citada, listas de herdados e
+  resolvidos exatas; todo fix decidido em exatamente uma fase, teste de
+  regressão primeiro, escrito como a lista fechada de cenários
+  (`<situação> → <resultado>`) que o verificador do `ralph` julga item a item,
+  todo PoC citado num cenário
+  (nunca numa nota à parte) como `<ator> envia `<entrada>` <input do ataque>
+  (PoC `<caminho>`) → <resultado>` (num item E, a entrada da linha dele no
+  `SURFACE.md`), e sub-itens de cada task num conjunto fechado (o verificador
+  cobra cada palavra). Artefato vermelho volta ao agent que o
+  escreveu (no máximo 2 ciclos) e nunca chega a você nem ao `ralph`.
+- **A sessão de correção recebe a sua causa raiz.** Cada fase do `FIXES.md`
+  cita o heading dela no `REPORT.md` no `**Read first:**`; o `ralph` põe essa
+  seção, e só ela, no prompt da sessão.
+
+O ciclo que fecha os achados, no terminal:
+
+```bash
+ralph .spec/security/FIXES.md --dashboard   # aplica as correções, um commit por fase
+ralph --audit --dashboard                   # re-auditoria incremental: só o que mudou
+/mktux:security-triage                      # os corrigidos voltam como resolvidos
+```
+
+O plano de correções é escrito no Claude Code. No Codex, a triagem coleta,
+escreve o `REPORT.md` e grava as decisões do CP3, e para antes do `FIXES.md`
+com o comando: o modelo da OpenAI, pela política de cibersegurança, recusa ou
+dilui um plano de testes que repete a prova de conceito (num run real, primeiro
+escreveu cenários abstratos que viraram um teste que nunca passava pela rota;
+depois parou sem escrever o plano). Rodar `/mktux:security-triage` no Claude
+Code reaproveita o relatório e as decisões e escreve só o plano.
+
+O `FIXES.md` roda no modo implementação, no Claude por padrão como a
+auditoria, e o portão 3 usa o verificador da auditoria (Sonnet no Claude,
+`gpt-6-luna` com esforço `medium` no Codex) em vez do barato; o `ralph`
+reconhece o carimbo da triagem na linha 2. Com `--engine codex`, a sessão pode
+recusar, ou deixar "pendente" o teste que repete o pedido da prova de conceito
+(num run real, dois dos três ciclos de uma fase terminaram assim); a recusa
+explícita falha a fase na hora, sem ciclo de correção. Correção que muda
+dependências (lockfile) ou migrations deixa o sandbox desatualizado: refaça-o
+com `/mktux:security-sandbox` antes da re-auditoria. O perfil de stack diz como
+o teste de regressão é escrito e como uma dependência é atualizada
+(`skills/security-triage/references/<perfil>.md`).
+
 ### Matriz de acesso no `/mktux:review-phases`
 
 Com `.spec/security/ACCESS.md` no projeto, o `security-auditor` que revisa cada
@@ -1350,10 +1416,11 @@ natural — a skill de mesmo nome carrega.
 | `/mktux:security` | `security` | roteador da auditoria de segurança: estado de `.spec/security/` + avança um passo |
 | `/mktux:security-recon [contexto]` | `security-recon` | etapa 1: mapa da requisição, inventário de entradas (`SURFACE.md`) e matriz de acesso (`ACCESS.md`) |
 | `/mktux:security-sandbox [contexto]` | `security-sandbox` | etapa 2: sandbox Docker Compose isolado, personas por papel, gate estático e live, aprovação (CP2) |
+| `/mktux:security-triage [contexto]` | `security-triage` | etapa 4: achados por causa raiz (`REPORT.md`), as suas decisões (CP3), plano de correção para o `ralph` (`FIXES.md`) |
 
 Subagents (Claude Code): `test-runner`, `security-auditor`, `ai-context-inspector`,
 `ai-context-core`, `ai-context-docs`, `security-recon`, `security-surface`,
-`security-sandbox`.
+`security-sandbox`, `security-triage`, `security-fixplan`.
 
 ---
 
@@ -1375,6 +1442,7 @@ Subagents (Claude Code): `test-runner`, `security-auditor`, `ai-context-inspecto
 | o ralph ou o `test-runner` escolhe o comando de teste errado | confira com `mktux-profile.sh test-cmd` (veja [Perfis de stack](#perfis-de-stack)); sobreponha com `--test-cmd` ou `RALPH_TEST_CMD` |
 | o `test-runner` devolve `ERROR:` de dependência faltando | o ambiente não está preparado. Ele nunca instala sozinho: rode o preparo que a linha cita (ex: `uv sync --extra dev`) |
 | os hooks do Laravel não disparam | não há `artisan` no diretório atual nem acima dele — confira com `mktux-profile.sh name` |
+| portão 0 vermelho com `recusou a sessao (politica de conteudo)` | o provedor da engine recusou a sessão pela política de conteúdo (num run real, um classificador de cibersegurança recusou toda sessão de uma fase). A fase não ganha ciclo de correção: rode-a com a outra engine, `--engine <outra> --from N --to N` |
 | portão 0 vermelho com `passou de RALPH_SESSION_TIMEOUT` | um comando dentro da sessão esperou um input que nunca veio — prompt de confirmação, modo watch, servidor em primeiro plano. O prompt pede stdin fechado (`< /dev/null`); corrija o teste ou o comando que pergunta |
 | o run reinicia da fase 1 depois de você editar o plano | editar o `project-phases.md` invalida o stamp e zera o `.progress`. Fase já commitada como `feat(phase-N): <título>` é revalidada contra HEAD sem sessão; `--from N` pula de vez as anteriores |
 | `ralph: command not found` | rode o passo 3 da instalação, e confira que `~/.local/bin` está no PATH |
@@ -1414,10 +1482,11 @@ mktux-harness/
     │   ├── ai-context/               arvore AGENTS a partir do codigo
     │   ├── security/                   roteador da auditoria de segurança
     │   ├── security-recon/             etapa 1 + references/{laravel,node,python}.md
-    │   └── security-sandbox/           etapa 2 + references/{laravel,node,python}.md
+    │   ├── security-sandbox/           etapa 2 + references/{laravel,node,python}.md
+    │   └── security-triage/            etapa 4 + references/{laravel,node,python}.md
     ├── agents/                         só Claude: test-runner, security-auditor,
     │                                   ai-context-{inspector,core,docs},
-    │                                   security-{recon,surface,sandbox}
+    │                                   security-{recon,surface,sandbox,triage,fixplan}
     ├── hooks/
     │   ├── hooks.json                  Claude   (${CLAUDE_PLUGIN_ROOT})
     │   ├── codex-hooks.json            Codex    (${PLUGIN_ROOT})
@@ -1442,6 +1511,8 @@ mktux-harness/
         ├── check-sandbox.sh            gate do sandbox (estático, --live, --approve)
         ├── test-check-sandbox.sh       suite do check-sandbox.sh, docker e curl falsos
         ├── test-ralph-audit.sh         suite do ralph --audit, sandbox.sh falso, uma rodada por awk
+        ├── check-triage.sh             gate da triagem (collect, report, decisions, fixes)
+        ├── test-check-triage.sh        suite do check-triage.sh, uma rodada por awk
         └── mktux-setup.sh              instala os wrappers no PATH
 ```
 
@@ -1457,8 +1528,8 @@ Check-only, o timeout de sessão, os perfis de stack, o suporte ao Codex, o pain
 `ralph-watch` e as regras de escrita de fase foram construídos e endurecidos em
 runs de produção neste harness.
 
-A auditoria de segurança (`/mktux:security-recon`, `/mktux:security-sandbox` e
-os gates delas) foi portada do pipeline de auditoria do mesmo projeto, a partir
+A auditoria de segurança (`/mktux:security-recon`, `/mktux:security-sandbox`,
+`ralph --audit`, `/mktux:security-triage` e os gates delas) foi portada do pipeline de auditoria do mesmo projeto, a partir
 do commit
 [`fa9c123`](https://github.com/beerandcodeteam/beer-and-code-harness/commit/fa9c123),
 e adaptada ao core agnóstico: comandos viraram skills, os idiomas de stack foram
