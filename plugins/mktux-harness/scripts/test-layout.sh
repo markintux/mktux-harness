@@ -942,6 +942,25 @@ while IFS= read -r skill; do
   done < <(grep -oE 'mktux:[a-z0-9-]+' "$skill" | sed 's/^mktux://' | sort -u)
 done < <(find "$PLUGIN/skills" -name SKILL.md | LC_ALL=C sort)
 
+# Skill de auditoria so entra a pedido do dev. Sem as duas travas ela aparece na
+# lista de skills de toda sessao, inclusive nas fases do ralph. O roteador le a
+# etapa pelo caminho, ja que a engine barra a chamada por nome.
+for skill in "$PLUGIN"/skills/*/SKILL.md; do
+  sname=$(basename "$(dirname "$skill")")
+  yaml="$(dirname "$skill")/agents/openai.yaml"
+  front=$(awk 'NR > 1 && /^---$/ { exit } { print }' "$skill")
+  claude_off=0; codex_off=0
+  grep -qx 'disable-model-invocation: true' <<< "$front" && claude_off=1
+  grep -qxE '[[:space:]]+allow_implicit_invocation: false' "$yaml" 2> /dev/null && codex_off=1
+  case "$sname" in
+    security*)
+      assert_eq "1 1" "$claude_off $codex_off" "$sname: so a pedido do dev (Claude Code e Codex)"
+      [ "$sname" = "security" ] \
+        || assert_contains "$PLUGIN/skills/security/SKILL.md" "<plugin>/skills/$sname/SKILL.md" "roteador le $sname pelo caminho" ;;
+    *) assert_eq "0 0" "$claude_off $codex_off" "$sname: continua na lista de skills" ;;
+  esac
+done
+
 # Vocabulario de tags: o gate recalcula o tier a partir dele, o agent escreve as
 # tags. Tag nova num lado so = inventario que o gate reprova sem o agent saber
 # por que (ou tag que o agent nunca usa).

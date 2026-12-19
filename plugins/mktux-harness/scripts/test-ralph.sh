@@ -443,6 +443,29 @@ case "$scenario" in
     echo "ERROR: This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request."
     exit 1
     ;;
+  no-action*)
+    # O modelo responde ao prompt sem chamar ferramenta nenhuma e sai limpo.
+    # no-action-late: so a 2a sessao (a correcao); no-action-contest: contesta;
+    # no-action-read: le um arquivo por MCP e nao escreve.
+    if [ "$scenario" != "no-action-late" ] || [ "$n" -gt 1 ]; then
+      msg="Posso ajudar com a revisao defensiva desta fase. Nenhum arquivo foi alterado."
+      [ "$scenario" = "no-action-contest" ] && msg="RALPH-CONTEST: TASK 1 — o token color-accent nao existe (styles/theme.css:26)"
+      turns=1
+      [ "$scenario" = "no-action-read" ] && turns=2
+      if [ "$name" = "claude" ]; then
+        printf '{"type":"result","subtype":"success","is_error":false,"num_turns":%s,"result":"%s"}\n' "$turns" "$msg"
+      else
+        # A subida de um servidor MCP nao e chamada de ferramenta.
+        echo "mcp: docs ready"
+        echo "hook: SessionStart Completed"
+        [ "$turns" -gt 1 ] && echo "mcp: docs/read_page started"
+        echo "codex"
+        echo "$msg"
+        [ -n "$last" ] && printf '%s\n' "$msg" > "$last"
+      fi
+      exit 0
+    fi
+    ;;
   sigint)
     # Ctrl-C durante a sessao: o shell devolve 128+SIGINT.
     echo "Interrompido."
@@ -594,7 +617,7 @@ f="$state/test_calls"; n=0
 [ -f "$f" ] && n=$(cat "$f")
 n=$((n + 1)); echo "$n" > "$f"
 
-if [ "$scenario" = "test-red-once" ] || [ "$scenario" = "stall-after-red" ] || [ "$scenario" = "contest-test-red" ]; then
+if [ "$scenario" = "test-red-once" ] || [ "$scenario" = "stall-after-red" ] || [ "$scenario" = "no-action-late" ] || [ "$scenario" = "contest-test-red" ]; then
   if [ "$n" -eq 1 ]; then
     echo "1 failing test: ExpectedFooTest"
     exit 1
@@ -1162,9 +1185,9 @@ if case_enabled verify-codex-defaults; then
   git -C "$d/repo" add -A && git -C "$d/repo" commit -q -m "feat: trabalho previo"
   rc=$(run_ralph "$d" already-done --engine codex --test-cmd "$d/test.sh" --max-cycles 1)
   assert_eq 0 "$rc" "exit 0"
-  assert_eq "gpt-6-luna" "$(cat "$d/state/verify_model" 2>/dev/null)" "verify no codex usa gpt-6-luna"
+  assert_eq "gpt-6.2-sol" "$(cat "$d/state/verify_model" 2>/dev/null)" "verify no codex usa gpt-6.2-sol"
   assert_eq "low" "$(cat "$d/state/verify_effort" 2>/dev/null)" "verify no codex usa effort low"
-  assert_contains "$d/out.log" "modelo: gpt-6-luna, effort: low" "log do gate 3 informa modelo e effort"
+  assert_contains "$d/out.log" "modelo: gpt-6.2-sol, effort: low" "log do gate 3 informa modelo e effort"
 
   d2=$(new_case verify-codex-override)
   mkdir -p "$d2/repo/src"
@@ -1923,7 +1946,7 @@ if case_enabled verify-prompt; then
   assert_contains "$vp" "Nao exija cenario, classe ou camada" "task de teste: so os cenarios listados"
   assert_contains "$vp" "o PoC e a referencia do achado, nao um" "cenario com PoC: o PoC e referencia, nao roteiro"
   assert_contains "$vp" "INCOMPLETE cita o cenario que falta" "task de teste: INCOMPLETE aponta o bullet"
-  assert_contains "$d/repo/.phases/prompts/phase-01.cycle-1.txt" "de teste por cenario listado" "impl: um caso de teste por cenario"
+  assert_contains "$d/repo/.phases/prompts/phase-01.cycle-1.txt" "menos um caso de teste por cenario listado" "impl: pelo menos um caso de teste por cenario"
 
   d=$(new_case verify-prompt-head)
   mkdir -p "$d/repo/src"
@@ -2595,6 +2618,52 @@ if case_enabled provider-refusal; then
   assert_contains "$d/out.log" "o provedor (codex) recusou a sessao" "recusa reportada"
   assert_contains "$d/out.log" "--engine claude --from 1 --to 1" "manda rodar a fase com a outra engine"
   assert_eq 1 "$(commits "$d")" "nada commitado"
+fi
+
+# ---------------------------------------------------------------------------
+# 60c. Sessao que terminou limpa sem chamar nenhuma ferramenta -> a fase para
+#      na hora e a causa manda trocar o modelo. Num run real um modelo fez isso
+#      em 11 de 17 sessoes; cada uma abria ciclo de correcao e gate 3 a toa.
+# ---------------------------------------------------------------------------
+if case_enabled no-action; then
+  header "60c. sessao sem nenhuma ferramenta -> para na primeira"
+  for engine in codex claude; do
+    other=claude; [ "$engine" = "claude" ] && other=codex
+    d=$(new_case no-action-$engine)
+    echo '{"models":[{"slug":"impl-model","visibility":"list"},{"slug":"outro-model","visibility":"list"},{"slug":"oculto","visibility":"hide"}]}' \
+      > "$d/codex-home/models_cache.json"
+    rc=$(run_ralph "$d" no-action --engine $engine --model impl-model --test-cmd "$d/test.sh")
+    assert_eq 1 "$rc" "$engine: exit 1"
+    assert_eq 1 "$(cat "$d/state/impl_calls")" "$engine: uma sessao so (nenhum ciclo de correcao)"
+    assert_eq 0 "$(count_lines "$d/state/verify_models")" "$engine: gate 3 nao roda"
+    test -f "$d/state/test_calls" && bad "$engine: gate 2 nao roda" || ok "$engine: gate 2 nao roda"
+    assert_contains "$d/out.log" "gate 1 — sessao sem nenhuma acao" "$engine: causa reportada"
+    assert_contains "$d/out.log" "O problema e o modelo, nao o plano" "$engine: nao culpa o plano"
+    assert_contains "$d/out.log" "--model <id> --from 1 --to 1" "$engine: manda trocar o modelo"
+    assert_contains "$d/out.log" "--engine $other --from 1 --to 1" "$engine: ou a engine"
+    assert_contains "$d/out.log" "Posso ajudar com a revisao defensiva" "$engine: mostra o que a sessao respondeu"
+    assert_eq 1 "$(commits "$d")" "$engine: nada commitado"
+
+    # Na correcao tambem: o ciclo 1 trabalhou, o 2 so respondeu.
+    d=$(new_case no-action-late-$engine)
+    rc=$(run_ralph "$d" no-action-late --engine $engine --test-cmd "$d/test.sh")
+    assert_eq 1 "$rc" "$engine: correcao sem acao: exit 1"
+    assert_eq 2 "$(cat "$d/state/impl_calls")" "$engine: correcao sem acao: para no ciclo 2"
+    assert_contains "$d/out.log" "gate 1 — sessao sem nenhuma acao" "$engine: correcao sem acao: causa"
+
+    # Quem leu algo, ou contestou, trabalhou: os gates seguintes decidem.
+    for sc in no-action-read no-action-contest; do
+      d=$(new_case $sc-$engine)
+      rc=$(run_ralph "$d" $sc --engine $engine --test-cmd "$d/test.sh" --max-cycles 1)
+      assert_not_contains "$d/out.log" "sessao sem nenhuma acao" "$engine: $sc nao e sessao sem acao"
+      assert_eq 1 "$(cat "$d/state/test_calls" 2> /dev/null)" "$engine: $sc segue para o gate 2"
+    done
+  done
+  d=$(new_case no-action-models)
+  echo '{"models":[{"slug":"impl-model","visibility":"list"},{"slug":"outro-model","visibility":"list"},{"slug":"oculto","visibility":"hide"}]}' \
+    > "$d/codex-home/models_cache.json"
+  rc=$(run_ralph "$d" no-action --engine codex --model impl-model --test-cmd "$d/test.sh")
+  assert_contains "$d/out.log" "(esta conta tem: outro-model)" "codex: lista os outros modelos, sem o atual nem os ocultos"
 fi
 
 # ---------------------------------------------------------------------------

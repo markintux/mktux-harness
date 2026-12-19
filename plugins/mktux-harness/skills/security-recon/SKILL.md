@@ -1,6 +1,7 @@
 ---
 name: security-recon
 description: Etapa 1 da auditoria de seguranca do mktux. Mapeia o ciclo de vida da requisicao e inventaria todo ponto de entrada da aplicacao em .spec/security/SURFACE.md (executavel pelo ralph, um item de auditoria por fase) e a matriz papel x entrada em .spec/security/ACCESS.md, validados pelo gate mecanico check-surface.sh e pelo checkpoint humano CP1. So mapeia, nunca procura vulnerabilidade e nao altera codigo da aplicacao. Use quando o usuario pedir para mapear a superficie de ataque, comecar uma auditoria de seguranca, ou disser /mktux:security-recon.
+disable-model-invocation: true
 ---
 
 <!-- Portado do bc-harness (MIT © Beer and Code), commit fa9c123. -->

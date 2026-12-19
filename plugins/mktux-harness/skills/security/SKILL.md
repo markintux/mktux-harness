@@ -1,6 +1,7 @@
 ---
 name: security
 description: Roteador da auditoria de seguranca do mktux-harness. Mostra o estado dos artefatos em .spec/security/ (mapa, inventario, matriz de acesso, sandbox, gates, aprovacao, auditoria, triagem) e avanca um passo da cadeia. Use quando o usuario pedir uma auditoria de seguranca da aplicacao, perguntar em que pe a auditoria esta, ou disser /mktux:security. Nao escreve artefato nenhum por conta propria.
+disable-model-invocation: true
 ---
 
 # mktux — roteador da auditoria de seguranca
@@ -143,9 +144,20 @@ e dona da conversa e dos arquivos.
     de novo reanalisa so o que mudou. O `security-auditor` do
     `/mktux:review-phases` ja usa o `ACCESS.md` como gabarito de autorizacao.
 
-No Claude Code, invoque via SlashCommand quando disponivel
-(`/mktux:security-recon`, `/mktux:security-sandbox`, `/mktux:security-triage`). No Codex, carregue a skill pelo nome. Se a invocacao
-falhar, recomende a skill por nome — nunca deixe o dev sem proximo passo.
+**Como invocar.** As skills `security*` so entram a pedido do dev: ficam fora da
+lista de skills da sessao e a engine barra a chamada por nome feita por voce
+(`disable-model-invocation` no Claude Code, `agents/openai.yaml` no Codex). O
+pedido que abriu este roteador cobre a etapa seguinte. Leia o arquivo inteiro e
+cumpra-o como se o dev a tivesse chamado:
+
+- `security-recon` → `<plugin>/skills/security-recon/SKILL.md`
+- `security-sandbox` → `<plugin>/skills/security-sandbox/SKILL.md`
+- `security-triage` → `<plugin>/skills/security-triage/SKILL.md`
+
+Onde o arquivo diz `$ARGUMENTS`, use o contexto que o dev passou ao roteador, ou
+vazio. Arquivo ilegivel → recomende a skill pelo nome (`/mktux:security-recon`,
+`/mktux:security-sandbox` ou `/mktux:security-triage`): nunca deixe o dev sem
+proximo passo.
 
 ## Regras
 

@@ -88,7 +88,7 @@ Por fase, em ordem. Todos verdes → commit. Qualquer vermelho → ciclo de corr
 | Gate | O que e | Reprova? |
 |---|---|---|
 | **0** | a engine terminou de verdade (claude: `is_error` no JSON; codex: exit code), dentro de `RALPH_SESSION_TIMEOUT` | sim |
-| **1** | a sessao escreveu codigo? **Sinal, nao veredito** — fase ja implementada faz a engine (corretamente) nao escrever nada. Conta o rastreado e o caminho ignorado que as tasks citam | nao |
+| **1** | a sessao escreveu codigo? **Sinal, nao veredito** — fase ja implementada faz a engine (corretamente) nao escrever nada. Conta o rastreado e o caminho ignorado que as tasks citam. **Excecao:** sessao que nao escreveu e nao chamou nenhuma ferramenta nao trabalhou: a fase para na hora, sem ciclo | so na excecao |
 | **2** | suite de testes do projeto, rodada **pelo ralph**, fora da sessao do agente | sim |
 | **3** | sessao verificadora independente, read-only, task a task | sim, em `INCOMPLETE` |
 
@@ -98,10 +98,10 @@ como feita, sem commit.
 ### Gate 3 em detalhe
 
 Roda em toda fase por default (`RALPH_VERIFY=always`). Usa modelo barato (claude:
-haiku; codex: gpt-6-luna com esforco baixo) — e leitura e checklist, nao precisa
+haiku; codex: gpt-6.2-sol com esforco baixo) — e leitura e checklist, nao precisa
 do modelo de implementacao. O `FIXES.md` da triagem (carimbo
 `/mktux:security-triage` na linha 2) sobe para o verificador da auditoria
-(claude: sonnet; codex: gpt-6-luna com esforco medio): ele julga se o teste de
+(claude: sonnet; codex: gpt-6.2-sol com esforco medio): ele julga se o teste de
 regressao repete o ataque do PoC. `RALPH_VERIFY_MODEL`/`RALPH_VERIFY_EFFORT`
 trocam os dois.
 
@@ -391,7 +391,7 @@ com a outra engine. Cada fase do `SURFACE.md` e um item de auditoria:
    com erro de shell (o script morreu antes do ataque) e PoC quebrado e volta
    para a analise com a saida.
 3. **Verificador** independente, read-only (claude: `sonnet`; codex:
-   `gpt-6-luna` com esforco `medium`; `RALPH_VERIFY_MODEL`/`RALPH_VERIFY_EFFORT`
+   `gpt-6.2-sol` com esforco `medium`; `RALPH_VERIFY_MODEL`/`RALPH_VERIFY_EFFORT`
    trocam), julga check a check: `REJECTED` num CLEAN/NA reprova a fase (volta
    para a analise com o motivo); num FINDING vira o veredito `REJECTED`.
 
@@ -492,6 +492,7 @@ sessao.
 | `Gate 3 — recurso aprovou` | o verificador barato reprovou, a correcao nao mudou nada e o modelo de implementacao aprovou o mesmo codigo. Normal. Se acontecer em toda fase, o verificador barato nao esta lendo o codigo: suba `RALPH_VERIFY_EFFORT` ou troque `RALPH_VERIFY_MODEL` |
 | fase travada depois de `recurso tambem reprovou` | o verificador barato e o modelo de implementacao leram o mesmo codigo e reprovaram: agora a causa provavel e a task |
 | gate 0 vermelho com `recusou a sessao (politica de conteudo)` | o provedor da engine recusou a sessao pela politica de conteudo (num run real, um classificador de ciberseguranca recusou toda sessao de uma fase). A fase nao ganha ciclo de correcao, em nenhum modo: rode-a com a outra engine, `--engine <outra> --from N --to N` |
+| `gate 1 — sessao sem nenhuma acao` | o modelo respondeu sem chamar nenhuma ferramenta, em segundos: nao leu nem escreveu nada. A causa e o modelo, nao o plano — nao reescreva as tasks. Rode a fase com outro modelo (`--model <id> --from N --to N`; a mensagem lista os da conta no codex) ou com a outra engine |
 | gate 0 vermelho com `passou de RALPH_SESSION_TIMEOUT` | um comando da sessao esperou input que nunca veio (prompt de confirmacao, modo watch, servidor em primeiro plano). O prompt ja pede stdin fechado; ache e corrija o teste ou comando que pergunta — o fim do `cycle-M.log` mostra o ultimo comando |
 | fase reprova em todo ciclo ate esgotar | task com escape condicional (*"faca X, mas se ficar estranho, deixe"*). O verificador escolhe INCOMPLETE na duvida |
 | gate 2 sempre vermelho no primeiro run | ambiente do perfil incompleto. A causa de cada perfil esta em *Perfis de stack* |

@@ -14,7 +14,7 @@ Comandos exatos dos procedimentos tipicos num projeto Laravel com Sail:
 ## Caminho de teste no template (Parte 2)
 
 ```markdown
-- [ ] `tests/Feature/[Context]/[Resource]/SomeTest.php` (new file) covers these scenarios, one test case each:
+- [ ] `tests/Feature/[Context]/[Resource]/SomeTest.php` (new file) covers these scenarios, at least one test case each, extra cases allowed:
   - <situation> → <observable result> (US-N.N)
 ```
 

@@ -155,6 +155,17 @@ if grep -q '^RALPH_AUDIT_ANALYZE' <<< "$prompt"; then
     exit 1
   fi
 
+  # O modelo responde sem chamar ferramenta nenhuma e sai limpo.
+  if [ "$scenario" = "no-action" ] && grep -qw E001 <<< "$ids"; then
+    if [ "$name" = "claude" ]; then
+      echo '{"type":"result","subtype":"success","is_error":false,"num_turns":1,"result":"Posso ajudar com a revisao defensiva."}'
+    else
+      echo "codex"
+      echo "Posso ajudar com a revisao defensiva."
+    fi
+    exit 0
+  fi
+
   # Quebras de contrato: a analise escreve fora de audit/.
   [ "$scenario" = "app-edit" ] && echo "editado pela analise" >> src/app.txt
   [ "$scenario" = "spec-edit" ] && echo "| linha nova |" >> .spec/security/ACCESS.md
@@ -262,9 +273,17 @@ if [ "${RALPH_SESSION_MODE-}" = "verify" ]; then
   finish "TASK 1: DONE"
 fi
 
-# Sessao de implementacao (FIXES.md): conclui sem escrever; o resultado vai no
-# formato da engine (json no claude).
-[ "${RALPH_SESSION_MODE-}" = "impl" ] && finish "implementado"
+# Sessao de implementacao (FIXES.md): le e conclui sem escrever; o resultado vai
+# no formato da engine (json no claude). Sem a leitura, o ralph para a fase:
+# sessao que nao chamou ferramenta nao trabalhou.
+if [ "${RALPH_SESSION_MODE-}" = "impl" ]; then
+  if [ "$name" = "codex" ]; then
+    echo "exec"
+    echo "/bin/bash -lc 'cat src/other.txt' in $PWD"
+    echo " succeeded in 0ms:"
+  fi
+  finish "implementado"
+fi
 
 # Qualquer outra sessao (smoke test): responde OK.
 echo "OK"
@@ -631,6 +650,22 @@ if case_enabled refusal; then
 fi
 
 # ===========================================================================
+# 10c. Analise que nao chamou ferramenta nenhuma: para sem ciclo de correcao
+# ===========================================================================
+if case_enabled no-action; then
+  header "10c. analise sem nenhuma ferramenta"
+  for eng in codex claude; do
+    d=$(new_case "no-action-$eng"); A=$(audit_of "$d")
+    rc=$(run_ralph "$d" no-action --audit --engine "$eng" --keep-going)
+    assert_eq 1 "$rc" "$eng: exit 1"
+    assert_eq 1 "$(count_of "$d/state/analyze_phase-02")" "$eng: sem ciclo de correcao"
+    assert_contains "$d/out.log" "gate 1 — sessao sem nenhuma acao" "$eng: causa reportada"
+    assert_not_contains "$d/out.log" "Fases recusadas pelo provedor" "$eng: nao conta como recusa do provedor"
+    assert_contains "$A/results/phase-01.tsv" $'G01\tCLEAN' "$eng: fase que trabalhou segue auditada"
+  done
+fi
+
+# ===========================================================================
 # 11. Preflight: aprovacao, sandbox fora do ar, arvore suja, sem SURFACE
 # ===========================================================================
 if case_enabled approval-mismatch; then
@@ -814,7 +849,7 @@ if case_enabled fixes-verify; then
   d=$(new_case fixes-verify-codex); fixes_fixture "$d" "$stamp"
   rc=$(run_ralph "$d" clean --engine codex --test-cmd true .spec/security/FIXES.md)
   assert_eq 0 "$rc" "codex: exit 0"
-  assert_contains "$d/state/impl_verify_flags" "model=gpt-6-luna effort=medium" "codex: verificador do FIXES.md com esforco medio"
+  assert_contains "$d/state/impl_verify_flags" "model=gpt-6.2-sol effort=medium" "codex: verificador do FIXES.md com esforco medio"
   d=$(new_case fixes-verify-claude); fixes_fixture "$d" "$stamp"
   rc=$(run_ralph "$d" clean --engine claude --test-cmd true .spec/security/FIXES.md)
   assert_eq 0 "$rc" "claude: exit 0"
@@ -822,7 +857,7 @@ if case_enabled fixes-verify; then
   # Plano sem o carimbo da triagem: o verificador barato de sempre.
   d=$(new_case fixes-verify-plain); fixes_fixture "$d" '<!-- plano comum -->'
   rc=$(run_ralph "$d" clean --engine codex --test-cmd true .spec/security/FIXES.md)
-  assert_contains "$d/state/impl_verify_flags" "model=gpt-6-luna effort=low" "plano sem carimbo: esforco baixo"
+  assert_contains "$d/state/impl_verify_flags" "model=gpt-6.2-sol effort=low" "plano sem carimbo: esforco baixo"
   d=$(new_case fixes-verify-override); fixes_fixture "$d" "$stamp"
   rc=$(CASE_VERIFY_EFFORT=high run_ralph "$d" clean --engine codex --test-cmd true .spec/security/FIXES.md)
   assert_contains "$d/state/impl_verify_flags" "effort=high" "RALPH_VERIFY_EFFORT ainda manda no FIXES.md"
@@ -897,7 +932,7 @@ if case_enabled codex; then
   assert_eq 0 "$rc" "exit 0"
   assert_contains "$d/state/analyze_flags" "sandbox=workspace-write" "analise com --sandbox workspace-write"
   assert_contains "$d/state/verify_flags" "sandbox=read-only" "verificador com --sandbox read-only"
-  assert_contains "$d/state/verify_flags" "model=gpt-6-luna effort=medium" "verificador da auditoria com esforco medio"
+  assert_contains "$d/state/verify_flags" "model=gpt-6.2-sol effort=medium" "verificador da auditoria com esforco medio"
   assert_contains "$A/results/phase-02.tsv" $'E001\tCONFIRMED\t' "E001 CONFIRMED"
   d=$(new_case codex-override)
   rc=$(CASE_VERIFY_EFFORT=high run_ralph "$d" clean --audit --engine codex)
