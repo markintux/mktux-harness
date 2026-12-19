@@ -176,6 +176,13 @@ run_phase_security() {
       LAST_GATE="gate 0 — engine nao concluiu"
       fail "Gate 0 vermelho"
       gate_verdict="red"
+    elif [ ! -s "$findings" ] && session_did_nothing "$log_file"; then
+      LAST_GATE="gate 1 — sessao sem nenhuma acao"
+      GATE_CAUSE=$(no_action_cause "$phase_num")
+      state_gate 1 fail
+      fail "Gate 1 vermelho — a sessao terminou sem chamar nenhuma ferramenta; sem ciclo de correcao"
+      sec_phase_failed "$phase_num" "$phase_title" "$phase_file" "$phase_start" "$seq"
+      return 1
     else
       state_gate 1 run
       if ! sec_gate1_findings "$phase_num" "$findings"; then

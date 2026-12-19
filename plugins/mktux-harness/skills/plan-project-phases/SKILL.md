@@ -426,7 +426,7 @@ phase live and how they are named, when it is not obvious>.
 **Tasks:**
 - [ ] One task, stated as a code state, naming the exact class/file path.
   - detail bullet, plain `-`, never a checkbox
-- [ ] `<test file path, in the stack's layout>` (new file) covers these scenarios, one test case each:
+- [ ] `<test file path, in the stack's layout>` (new file) covers these scenarios, at least one test case each, extra cases allowed:
   - <situation> → <observable result> (US-N.N)
   - <situation> → <observable result> (US-N.N)
 - [ ] Next task
@@ -573,11 +573,11 @@ nomeia o arquivo e diz se e novo ou existente; os cenarios vem embaixo, um por
 sub-bullet `-` simples:
 
 ```markdown
-- [ ] `<test dir>/orders/cancel-order` (new file) covers these scenarios, one test case each:
+- [ ] `<test dir>/orders/cancel-order` (new file) covers these scenarios, at least one test case each, extra cases allowed:
   - owner cancels a pending order → status becomes `cancelled` (US-2.1)
   - owner cancels a shipped order → validation error, status unchanged (US-2.3)
   - user from another tenant cancels → not found, status unchanged (US-2.4)
-- [ ] `<test dir>/orders/order-list` (existing file — add cases; do not rewrite the file and do not delete existing cases) covers these scenarios, one test case each:
+- [ ] `<test dir>/orders/order-list` (existing file — add cases; do not rewrite the file and do not delete existing cases) covers these scenarios, at least one test case each, extra cases allowed:
   - list after a cancellation → the cancelled order shows the `cancelled` badge (US-2.1)
 ```
 

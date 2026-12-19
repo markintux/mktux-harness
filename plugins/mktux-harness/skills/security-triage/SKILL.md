@@ -1,6 +1,7 @@
 ---
 name: security-triage
 description: Etapa 4 da auditoria de seguranca do mktux. Consolida os achados do ralph --audit por causa raiz no .spec/security/REPORT.md, registra a decisao do desenvolvedor sobre cada um (checkpoint CP3) no DECISIONS.tsv e transforma as correcoes decididas no FIXES.md, um plano que o ralph executa com o teste de regressao primeiro. Um gate mecanico (check-triage.sh) valida cada artefato. Nao roda prova de conceito, nao altera codigo da aplicacao; so escreve em .spec/security/. Use depois do ralph --audit, quando o usuario pedir para triar os achados da auditoria, ou disser /mktux:security-triage.
+disable-model-invocation: true
 ---
 
 <!-- Portado do bc-harness (MIT © Beer and Code), commit fa9c123. -->

@@ -68,7 +68,9 @@
 #   0. engine terminou de verdade (claude: is_error no JSON; codex: exit code)
 #   1. a sessao escreveu codigo? SINAL, nao veredito — uma fase ja implementada
 #      faz o engine (corretamente) nao escrever nada. Alimenta a causa do ciclo
-#      de correcao quando um gate posterior reprova.
+#      de correcao quando um gate posterior reprova. Excecao: sessao que nao
+#      escreveu E nao chamou nenhuma ferramenta nao trabalhou — a fase para na
+#      hora, sem gate 2, gate 3 nem ciclo, e o relatorio manda trocar o modelo.
 #   2. suite de testes do projeto, rodada PELO ralph (fora da sessao do agente)
 #   3. sessao verificadora independente, read-only, task a task — o gate final,
 #      roda em toda fase (RALPH_VERIFY=always, default). RALPH_VERIFY=auto
@@ -76,7 +78,7 @@
 #      nao escreveu nada (claim "ja implementada"), ciclo de correcao, ou
 #      gate 2 desabilitado. --no-verify / RALPH_VERIFY=off desliga. O
 #      verificador usa modelo barato por default (claude: haiku; codex:
-#      gpt-6-luna com esforco baixo) — e leitura + checklist, nao precisa do
+#      gpt-6.2-sol com esforco baixo) — e leitura + checklist, nao precisa do
 #      modelo de implementacao. Recebe as tasks ja numeradas pelo ralph e os
 #      arquivos alterados na fase como ponto de partida. Ferramentas: claude so
 #      tem Read/Glob/Grep; codex roda em sandbox read-only, instruido a nao
@@ -133,7 +135,7 @@
 #   e um item de auditoria: sessao de ANALISE (claude: Read/Glob/Grep/Write/
 #   Edit, sem shell; codex: sandbox workspace-write, sem rede nem Docker) ->
 #   PoCs executados PELO ralph no sandbox aprovado (/mktux:security-sandbox) ->
-#   verificador independente read-only (claude: sonnet; codex: gpt-6-luna com
+#   verificador independente read-only (claude: sonnet; codex: gpt-6.2-sol com
 #   esforco medio; RALPH_VERIFY_MODEL/RALPH_VERIFY_EFFORT trocam). Nunca
 #   commita. Artefatos em .spec/security/audit/ (fora do git):
 #     findings/phase-NN.md  poc/<ID>.sh  evidence/<ID>.cycle-C.log
@@ -159,7 +161,7 @@
 #   RALPH_TEST_CMD           comando de teste (gate 2); --test-cmd tem prioridade
 #   RALPH_VERIFY             gate 3: always (default) | auto | off
 #   RALPH_VERIFY_MODEL       modelo das sessoes auxiliares (gate 3)
-#                            (default: haiku no claude, gpt-6-luna no codex;
+#                            (default: haiku no claude, gpt-6.2-sol no codex;
 #                            sonnet no claude no --audit e no FIXES.md da
 #                            triagem)
 #   RALPH_VERIFY_EFFORT      esforco dessas sessoes (default: low no codex,
@@ -992,6 +994,15 @@ resolve_memory() {
   log "Memoria por fase: ai-memory, paginas ralph/$(memory_feature_slug)/phase-NN.md"
 }
 
+# IDs que o codex oferece a esta conta, separados por virgula; $1 fica de fora.
+# Vazio sem jq ou sem o models_cache.json.
+codex_listed_models() {
+  local cache="${CODEX_HOME:-$HOME/.codex}/models_cache.json"
+  command -v jq > /dev/null 2>&1 && [ -r "$cache" ] || return 0
+  jq -r --arg skip "${1:-}" '[.models[]? | select(.visibility == "list") | .slug
+    | select(. != $skip)] | join(", ")' "$cache" 2> /dev/null || true
+}
+
 # Dica para quando o codex recusa o modelo no smoke test. A mensagem dele
 # engana: "not supported when using Codex with a ChatGPT account" aparece tanto
 # para o nome de exibicao (GPT-6.2-Sol) no lugar do ID (gpt-6.2-sol) quanto para
@@ -1021,7 +1032,7 @@ codex_model_hint() {
     ($m | toks) as $want
     | [.models[]? | select(((.slug // "") | toks) == $want
         or ((.display_name // "") | toks) == $want) | .slug][0] // empty' "$cache" 2> /dev/null) || match=""
-  listed=$(jq -r '[.models[]? | select(.visibility == "list") | .slug] | join(", ")' "$cache" 2> /dev/null) || listed=""
+  listed=$(codex_listed_models)
   cache_ver=$(jq -r '.client_version // empty' "$cache" 2> /dev/null) || cache_ver=""
   cli_ver=$(codex --version < /dev/null 2> /dev/null | awk 'NR == 1 { print $NF }') || cli_ver=""
 
@@ -1176,14 +1187,18 @@ preflight_checks() {
   # Na auditoria o verificador julga se o codigo e vulneravel — mais dificil
   # que conferir uma task: sonnet no claude, esforco medio no codex. O
   # FIXES.md da triagem (SEC_FIXES) leva o mesmo verificador: julga se o teste
-  # de regressao repete o ataque do PoC; num run real, o gpt-6-luna com
-  # esforco baixo cobrou um detalhe novo a cada ciclo num codigo correto.
+  # de regressao repete o ataque do PoC.
+  # No codex o default era o gpt-6-luna: num run real ele reprovou 3 ciclos de
+  # uma fase com a suite verde e o codigo certo, cada vez por uma falta
+  # diferente que nao existia. No mesmo prompt ele reprovou 3 de 4 vezes (com
+  # esforco baixo ou medio) e o gpt-6.2-sol com esforco baixo, 0 de 8; com dois
+  # defeitos plantados, o gpt-6.2-sol apontou os dois, e so eles, em 3 de 3.
   if [ -n "${RALPH_VERIFY_MODEL:-}" ]; then
     VERIFY_MODEL="$RALPH_VERIFY_MODEL"
   elif [[ "$ENGINE" == "claude" ]]; then
     if [ "$AUDIT" -eq 1 ] || [ "$SEC_FIXES" -eq 1 ]; then VERIFY_MODEL="sonnet"; else VERIFY_MODEL="haiku"; fi
   else
-    VERIFY_MODEL="gpt-6-luna"
+    VERIFY_MODEL="gpt-6.2-sol"
   fi
 
   # No codex o effort vem do ~/.codex/config.toml quando nao passamos flag —
@@ -1847,8 +1862,8 @@ Implemente COMPLETAMENTE a fase descrita abaixo.
 
 Para cada item:
 1. Implemente o codigo completo (nao deixe TODOs ou placeholders)
-2. Crie os testes listados, seguindo o framework de testes do projeto: um caso
-   de teste por cenario listado, com nome que descreva o cenario
+2. Crie os testes listados, seguindo o framework de testes do projeto: pelo
+   menos um caso de teste por cenario listado, com nome que descreva o cenario
 3. Rode SO os testes desse item (teste focado, pelo runner do projeto)
 4. Se um teste falhar, corrija o codigo e rode novamente
 5. So passe pro proximo item quando esses testes passarem
@@ -2051,7 +2066,9 @@ que voce nao conseguiu confirmar e INCOMPLETE, nao NOT-CODE.
 Task de teste com cenarios listados (sub-bullets "situacao → resultado"): a
 lista e fechada. DONE quando cada cenario listado tem um caso de teste que monta
 aquela situacao e verifica aquele resultado. Nao exija cenario, classe ou camada
-que a lista nao pede. INCOMPLETE cita o cenario que falta pelo texto do bullet.
+que a lista nao pede. Caso de teste alem da lista nao reprova a task, mesmo que
+ela diga "one test case each". INCOMPLETE cita o cenario que falta pelo texto do
+bullet.
 Cenario que cita um PoC ("(PoC `...`)"): o PoC e a referencia do achado, nao um
 roteiro a copiar. DONE quando o caso manda a entrada do cenario com o input que
 o cenario descreve e verifica o resultado; valores, setup e passos do PoC podem
@@ -2773,6 +2790,47 @@ gate1_session_wrote() {
   [ "$(tree_signature)" != "$sig_before" ]
 }
 
+# Ferramentas que a sessao de trabalho (impl, audit) chamou. No codex, as marcas
+# que o `codex exec` imprime a cada chamada: shell, patch, MCP (a linha de
+# subida do servidor, "mcp: nome ready", nao conta) e o hook PreToolUse que o
+# plugin instala, que pega qualquer outra. Vazio quando o log nao traz o sinal:
+# formato desconhecido nao acusa ninguem.
+session_tool_calls() {
+  local log_file="$1"
+  if [[ "$ENGINE" == "codex" ]]; then
+    grep -qx 'codex' "$log_file" 2> /dev/null || return 0
+    grep -cE '^(exec|apply patch|hook: PreToolUse)$|^mcp: [^ ]+/[^ ]+ ' \
+      "$log_file" 2> /dev/null || true
+  else
+    claude_tool_turns "$log_file"
+  fi
+}
+
+# Sessao que terminou limpa sem chamar nenhuma ferramenta: o modelo respondeu ao
+# prompt e nao abriu o projeto. Num run real um modelo fez isso em fases
+# seguidas, em segundos, com um texto educado ("posso ajudar com a revisao...")
+# que nenhum padrao de recusa pega; o ralph abria ciclos de correcao, e
+# reescrever o plano nao adiantou. Medido depois, com o mesmo prompt: aquele
+# modelo trabalhou em 1 de 57 sessoes; quatro outros do mesmo provedor, em 17 de
+# 17. Por isso a fase para na primeira e a causa manda trocar o modelo.
+# Contestacao conta como trabalho: quem julga e o gate 3.
+session_did_nothing() {
+  local log_file="$1"
+  [ -z "$(session_contests "$log_file")" ] && [ "$(session_tool_calls "$log_file")" = "0" ]
+}
+
+no_action_cause() {
+  local phase_num="$1" other=codex models=""
+  if [[ "$ENGINE" == "codex" ]]; then
+    other=claude
+    models=$(codex_listed_models "$MODEL")
+  fi
+  echo "A sessao respondeu sem chamar nenhuma ferramenta: ${MODEL:-o modelo default da engine} ($ENGINE) nao leu nem alterou nada do projeto."
+  echo "O problema e o modelo, nao o plano: outra sessao igual tende a dar no mesmo, entao a fase nao ganha ciclo de correcao. Nao reescreva as tasks por isso."
+  echo "Rode a fase com outro modelo: --model <id> --from $phase_num --to $phase_num${models:+ (esta conta tem: $models)}"
+  echo "ou com a outra engine: --engine $other --from $phase_num --to $phase_num"
+}
+
 # Assinatura do CONTEUDO da arvore (rastreados + nao-rastreados fora do
 # .gitignore, mais os ignorados que a fase cita), sem olhar o commit: o mesmo
 # codigo antes e depois do commit_phase da a mesma assinatura. Usa uma copia do
@@ -2916,16 +2974,21 @@ claude_json_result() {
 # (cada rodada de ferramenta abre um turno). Vazio quando o log nao traz o
 # sinal — formato que o ralph nao reconhece nao recusa veredito nenhum.
 verify_session_reads() {
-  local log_file="$1" turns
+  local log_file="$1"
   if [[ "$ENGINE" == "codex" ]]; then
     grep -qx 'codex' "$log_file" 2> /dev/null || return 0
     grep -cx 'exec' "$log_file" 2> /dev/null || true
   else
-    turns=$(grep -oE '"num_turns"[[:space:]]*:[[:space:]]*[0-9]+' "$log_file" 2> /dev/null \
-      | tail -n 1 | grep -oE '[0-9]+$') || true
-    [ -n "$turns" ] && echo $((turns - 1))
-    return 0
+    claude_tool_turns "$log_file"
   fi
+}
+
+claude_tool_turns() {
+  local turns
+  turns=$(grep -oE '"num_turns"[[:space:]]*:[[:space:]]*[0-9]+' "$1" 2> /dev/null \
+    | tail -n 1 | grep -oE '[0-9]+$') || true
+  [ -n "$turns" ] && echo $((turns - 1))
+  return 0
 }
 
 gate3_verify_uncached() {
@@ -3783,7 +3846,7 @@ run_phase() {
     if ! gate1_session_wrote "$sig_before"; then
       session_wrote=0
       no_change_note="A sessao anterior terminou sem alterar nenhum arquivo. "
-      warn "Gate 1 — a sessao nao escreveu nada; validando o codigo existente"
+      warn "Gate 1 — a sessao nao escreveu nada"
       state_gate 1 skip
     else
       phase_wrote=1
@@ -3805,6 +3868,12 @@ run_phase() {
       fi
       LAST_GATE="gate 0 — engine nao concluiu"
       fail "Gate 0 vermelho"
+    elif [ "$session_wrote" -eq 0 ] && session_did_nothing "$log_file"; then
+      LAST_GATE="gate 1 — sessao sem nenhuma acao"
+      GATE_CAUSE=$(no_action_cause "$phase_num")
+      state_gate 1 fail
+      fail "Gate 1 vermelho — a sessao terminou sem chamar nenhuma ferramenta; sem ciclo de correcao"
+      break
     elif ! gate2_tests_pass "$LOG_DIR/${phase_file%.md}.test-${cycle}.log"; then
       LAST_GATE="gate 2 — suite de testes do projeto"
       GATE_CAUSE="${no_change_note}${GATE_CAUSE}"

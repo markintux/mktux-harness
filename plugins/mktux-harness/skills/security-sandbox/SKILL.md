@@ -1,6 +1,7 @@
 ---
 name: security-sandbox
 description: Etapa 2 da auditoria de seguranca do mktux. Monta e valida a copia descartavel e isolada da rede da aplicacao (um projeto Docker Compose proprio) onde as provas de conceito vao rodar, com personas sinteticas para cada papel do ACCESS.md. Um gate mecanico (check-sandbox.sh) prova isolamento e reset, e o desenvolvedor aprova uma vez no checkpoint CP2. Nao roda prova de conceito, nao procura vulnerabilidade, nao altera codigo da aplicacao; so escreve em .spec/security/. Use depois da etapa 1, quando o usuario pedir para montar o sandbox da auditoria, ou disser /mktux:security-sandbox.
+disable-model-invocation: true
 ---
 
 <!-- Portado do bc-harness (MIT © Beer and Code), commit fa9c123. -->

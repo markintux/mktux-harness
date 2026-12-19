@@ -99,7 +99,7 @@ agente.**
 | Portão | O que verifica | Reprova? |
 |---|---|---|
 | **0** | a engine terminou de verdade, sem erro de protocolo, dentro de `RALPH_SESSION_TIMEOUT` | sim |
-| **1** | a sessão escreveu código? É **sinal**, não veredito — uma fase já implementada corretamente não escreve nada | não |
+| **1** | a sessão escreveu código? É **sinal**, não veredito — uma fase já implementada corretamente não escreve nada. A exceção: sessão que não escreveu **e** não chamou nenhuma ferramenta não trabalhou, então a fase para na hora, sem ciclo de correção | só na exceção |
 | **2** | a suite de testes do projeto, rodada **pelo ralph**, fora da sessão do agente | sim |
 | **3** | um verificador independente, read-only, que julga **task por task** | sim |
 
@@ -516,11 +516,11 @@ total-spent calculation must behave exactly as before.
     swallows the literal segment
 - [ ] No file under `app/`, `routes/` or `resources/views/` references the
       identifier `cpf` in the export path.
-- [ ] `tests/Feature/Customer/ExportCustomersTest.php` (new file) covers these scenarios, one test case each:
+- [ ] `tests/Feature/Customer/ExportCustomersTest.php` (new file) covers these scenarios, at least one test case each, extra cases allowed:
   - Business tenant exports → CSV download with one row per customer (US-1.1)
   - export with a name filter → only the matching customers in the CSV (US-1.1)
   - Business tenant exports → header row has no `cpf` column (US-1.1)
-- [ ] `tests/Feature/Customer/ExportCustomersPlanGateTest.php` (new file) covers these scenarios, one test case each:
+- [ ] `tests/Feature/Customer/ExportCustomersPlanGateTest.php` (new file) covers these scenarios, at least one test case each, extra cases allowed:
   - Starter tenant POSTs to `customers.export` → 403 (US-3.1)
   - Pro tenant POSTs to `customers.export` → 403 (US-3.1)
 
@@ -747,7 +747,7 @@ que o ralph vai resolver num projeto sem rodar nada:
 |---|---|
 | `RALPH_TEST_CMD` | comando do portão 2 |
 | `RALPH_VERIFY` | `always` (default) / `auto` / `off` |
-| `RALPH_VERIFY_MODEL` | modelo das sessões auxiliares (default: `haiku` no Claude, `gpt-6-luna` no Codex; no `--audit` e no `FIXES.md` da triagem de segurança, `sonnet` no Claude) |
+| `RALPH_VERIFY_MODEL` | modelo das sessões auxiliares (default: `haiku` no Claude, `gpt-6.2-sol` no Codex; no `--audit` e no `FIXES.md` da triagem de segurança, `sonnet` no Claude) |
 | `RALPH_VERIFY_EFFORT` | esforço dessas sessões (default no Codex: `low`; no `--audit` e no `FIXES.md` da triagem, `medium`. No Claude, o default do modelo) |
 | `RALPH_MAX_CYCLES` | ciclos de correção por fase |
 | `RALPH_SESSION_TIMEOUT` | segundos que uma sessão de engine pode durar antes de o ralph encerrá-la, com tudo o que ela abriu (default `3600`, `0` desliga). A sessão encerrada reprova no portão 0 com a causa |
@@ -1229,8 +1229,9 @@ O `/mktux:security` mostra o estado de cada artefato e chama o próximo passo.
 
 ### Começo rápido
 
-Numa sessão do Claude Code (no Codex, peça em linguagem natural; a skill de
-mesmo nome carrega):
+Numa sessão do Claude Code (no Codex, mencione a skill: `$mktux:security`). As
+quatro skills de segurança só entram quando você as chama: ficam fora da lista
+de skills que o modelo vê, nas duas engines.
 
 ```
 /mktux:security                  # onde estou, qual o próximo passo
@@ -1444,7 +1445,7 @@ auditoria, numa sessão fria, em três passos:
    outro exit, um timeout (`RALPH_POC_TIMEOUT`, 180 s) ou um exit 3 depois de
    erro de shell conta como PoC quebrado: volta para a análise com a saída.
 3. **Verificador independente.** Uma sessão read-only (Claude: `sonnet`; Codex:
-   `gpt-6-luna` com esforço `medium`) julga cada check contra o código.
+   `gpt-6.2-sol` com esforço `medium`) julga cada check contra o código.
    Rejeitar um CLEAN ou NA devolve a fase para a análise; rejeitar um FINDING o
    torna `REJECTED`.
 
@@ -1581,7 +1582,7 @@ a evidência está citada e que as listas de herdados e resolvidos estão exatas
 
 **Rodando o plano.** O `ralph` reconhece o carimbo da triagem na linha 2 do
 `FIXES.md` e muda dois defaults: a engine é o Claude, como na auditoria, e o
-portão 3 usa o verificador da auditoria (Sonnet no Claude, `gpt-6-luna` com
+portão 3 usa o verificador da auditoria (Sonnet no Claude, `gpt-6.2-sol` com
 esforço `medium` no Codex) em vez do barato. O verificador trata o PoC citado
 num cenário como a referência do achado, não como um roteiro a copiar: o teste
 manda o mesmo ataque pelo cliente de teste do próprio projeto, com os seus
@@ -1676,7 +1677,8 @@ reportada como *sem gabarito*.
 ## Referência de comandos
 
 No Claude Code, tudo sob o namespace `/mktux:`. No Codex, peça em linguagem
-natural — a skill de mesmo nome carrega.
+natural — a skill de mesmo nome carrega. As skills de segurança são a
+exceção: só carregam quando você as menciona (`$mktux:security`).
 
 | Comando | Skill | O que faz |
 |---|---|---|
@@ -1723,6 +1725,7 @@ Subagents (Claude Code): `test-runner`, `security-auditor`, `ai-context-inspecto
 | o `test-runner` devolve `ERROR:` de dependência faltando | o ambiente não está preparado. Ele nunca instala sozinho: rode o preparo que a linha cita (ex: `uv sync --extra dev`) |
 | os hooks do Laravel não disparam | não há `artisan` no diretório atual nem acima dele — confira com `mktux-profile.sh name` |
 | portão 0 vermelho com `recusou a sessao (politica de conteudo)` | o provedor da engine recusou a sessão pela política de conteúdo (num run real, um classificador de cibersegurança recusou toda sessão de uma fase). A fase não ganha ciclo de correção: rode-a com a outra engine, `--engine <outra> --from N --to N` |
+| `gate 1 — sessao sem nenhuma acao` | o modelo respondeu sem chamar nenhuma ferramenta, em segundos: não leu nem escreveu nada. A causa é o modelo, não o plano, então não reescreva as tasks. Rode a fase com outro modelo (`--model <id> --from N --to N`; no Codex a mensagem lista os da sua conta) ou com a outra engine |
 | `ralph --audit` aborta com `Aprovacao do sandbox nao confere` | os arquivos de `.spec/security/sandbox/` mudaram depois da sua aprovação (CP2). PoC nenhum roda num sandbox que ninguém aprovou: rode `/mktux:security-sandbox` de novo (gate ao vivo + CP2) |
 | `ralph --audit` aborta com `Sandbox fora do ar` | o `sandbox.sh up` falhou e a aplicação não responde. Rode `bash .spec/security/sandbox/sandbox.sh up` e depois `health` na mão para ver o erro; o Docker está rodando? |
 | `ralph --audit` aborta com `deps-audit.sh alterou o projeto` | a auditoria de dependências escreveu fora de `audit/deps/` (ela tem de ser read-only: nunca instala, nunca escreve lockfile). Nada foi revertido: revise o `git status` e corrija o script com `/mktux:security-recon` |
